@@ -1,0 +1,66 @@
+/* RosySky · Atmospheric Observatory Design Tokens */
+
+:root {
+  /* Surfaces — Deep Slate Observatory (no neon purple, warm atmospheric restraint) */
+  --bg-canvas: hsl(218, 22%, 8.5%);
+  --bg-surface: hsl(218, 19%, 12%);
+  --bg-elevated: hsl(218, 17%, 15.5%);
+  --bg-interactive: hsl(218, 16%, 19%);
+  --bg-inset: hsl(220, 24%, 7%);
+
+  /* Hairlines & dividers */
+  --border-subtle: hsla(36, 24%, 88%, 0.08);
+  --border-default: hsla(36, 24%, 88%, 0.14);
+  --border-strong: hsla(36, 24%, 88%, 0.24);
+
+  /* Typography colors */
+  --text-primary: hsl(36, 26%, 93%);
+  --text-secondary: hsl(215, 14%, 68%);
+  --text-muted: hsl(215, 12%, 48%);
+  --text-inverse: hsl(218, 24%, 9%);
+
+  /* Solar-Spectrum Physical Accents */
+  --accent-amber: hsl(35, 92%, 62%);
+  --accent-amber-soft: hsla(35, 92%, 62%, 0.14);
+  --accent-vermilion: hsl(14, 84%, 58%);
+  --accent-vermilion-soft: hsla(14, 84%, 58%, 0.16);
+  --accent-crimson: hsl(352, 74%, 56%);
+  --accent-crimson-soft: hsla(352, 74%, 56%, 0.16);
+  --accent-cyan: hsl(197, 66%, 56%);
+  --accent-cyan-soft: hsla(197, 66%, 56%, 0.14);
+  --accent-emerald: hsl(158, 52%, 50%);
+  --accent-emerald-soft: hsla(158, 52%, 50%, 0.14);
+  --accent-ochre: hsl(38, 44%, 52%);
+  --accent-ochre-soft: hsla(38, 44%, 52%, 0.16);
+
+  /* Fonts */
+  --font-display: 'Instrument Serif', 'Noto Serif SC', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Shadows — subtle atmospheric elevation without glowing colored outlines */
+  --shadow-sm: 0 2px 8px hsla(220, 40%, 3%, 0.35);
+  --shadow-md: 0 8px 28px hsla(220, 40%, 3%, 0.45);
+  --shadow-lg: 0 18px 48px hsla(220, 40%, 3%, 0.6);
+
+  /* Layout */
+  --max-width: 1440px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Transitions */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+}
