@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, ShieldAlert } from 'lucide-react';
 import type {
   EventForecast,
   FullForecastBundle,
   Locale,
   LocationPoint,
+  PublicAccessPolicy,
+  SnapshotManifest,
   WeatherModel,
   WindyPickerTelemetry,
 } from './engine/types';
-import { getStrings } from './i18n/translations';
+import {
+  formatLocationDisplayName,
+  formatRefreshSlotLabel,
+  getStrings,
+} from './i18n/translations';
 import { DEFAULT_WINDY_API_KEY, PRESET_LOCATIONS } from './services/presets';
+import { findNearestPreloadedCity } from './services/japanCities';
+import { fetchSnapshotManifest } from './services/snapshotService';
+import {
+  checkPublicLiveAccess,
+  isAdminSessionActive,
+  readPublicAccessPolicy,
+  recordLiveApiUsage,
+  savePublicAccessPolicy,
+  setAdminSession,
+} from './services/accessControl';
+import type { RateLimitStatus } from './services/accessControl';
 import {
   clearForecastCache,
   fetchFullForecast,
@@ -21,6 +38,7 @@ import { ForecastStrip } from './components/ForecastStrip';
 import { WindyMap } from './components/WindyMap';
 import { ForecastDossier } from './components/ForecastDossier';
 import { MethodologyModal } from './components/MethodologyModal';
+import { AdminConsoleModal } from './components/AdminConsoleModal';
 import { AtmosphericCrossSection } from './components/charts/AtmosphericCrossSection';
 import { GlowTimelineChart } from './components/charts/GlowTimelineChart';
 import { VerticalSoundingPanel } from './components/charts/VerticalSoundingPanel';
@@ -30,8 +48,17 @@ const STORAGE_KEYS = {
   locale: 'rosysky_locale_v1',
   model: 'rosysky_model_v1',
   windyKey: 'rosysky_windy_key_v1',
-  location: 'rosysky_location_v1',
+  location: 'rosysky_location_v2',
 } as const;
+
+class RateLimitBlockError extends Error {
+  status: RateLimitStatus;
+  constructor(status: RateLimitStatus) {
+    super('Public live API rate limit active');
+    this.name = 'RateLimitBlockError';
+    this.status = status;
+  }
+}
 
 function readInitialLocale(): Locale {
   try {
@@ -61,15 +88,25 @@ function readInitialModel(): WeatherModel {
 
 function readInitialWindyKey(): string {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const paramKey = params.get('windyKey')?.trim();
-    if (paramKey) return paramKey;
     const saved = window.localStorage.getItem(STORAGE_KEYS.windyKey)?.trim();
     if (saved) return saved;
   } catch {
     // ignore storage errors
   }
   return DEFAULT_WINDY_API_KEY;
+}
+
+function enrichWithCatalogMatch(loc: LocationPoint): LocationPoint {
+  if (loc.slug && loc.isPreloaded) return loc;
+  const near = findNearestPreloadedCity(loc.lat, loc.lon, 15);
+  if (near) {
+    return {
+      ...near,
+      name: loc.name || near.name,
+      nameZh: loc.nameZh ?? near.nameZh,
+    };
+  }
+  return loc;
 }
 
 function readInitialLocation(): LocationPoint {
@@ -89,10 +126,8 @@ function readInitialLocation(): LocationPoint {
         lon <= 180
       ) {
         const name = params.get('name')?.trim();
-        if (name) {
-          return { name, nameZh: name, lat, lon };
-        }
-        return reverseLabelLocation(lat, lon);
+        const base = name ? { name, nameZh: name, lat, lon } : reverseLabelLocation(lat, lon);
+        return enrichWithCatalogMatch(base);
       }
     }
 
@@ -104,21 +139,26 @@ function readInitialLocation(): LocationPoint {
         typeof parsed.lon === 'number' &&
         typeof parsed.name === 'string'
       ) {
-        return {
+        return enrichWithCatalogMatch({
+          slug: parsed.slug,
           name: parsed.name,
           nameZh: parsed.nameZh,
+          nameJa: parsed.nameJa,
+          region: parsed.region,
           admin: parsed.admin,
           country: parsed.country,
           lat: parsed.lat,
           lon: parsed.lon,
           elevationM: parsed.elevationM,
           timezone: parsed.timezone,
-        };
+          isPreloaded: parsed.isPreloaded,
+        });
       }
     }
   } catch {
     // ignore malformed storage/URL params
   }
+  // Japan-first default: Tokyo
   return PRESET_LOCATIONS[0];
 }
 
@@ -131,8 +171,14 @@ function pickDefaultEventId(events: EventForecast[]): string {
   return upcoming?.id ?? events[0].id;
 }
 
-function makeRequestKey(lat: number, lon: number, model: WeatherModel, nonce: number): string {
-  return `${lat.toFixed(4)}|${lon.toFixed(4)}|${model}|${nonce}`;
+function makeRequestKey(
+  lat: number,
+  lon: number,
+  model: WeatherModel,
+  nonce: number,
+  forceLive: boolean,
+): string {
+  return `${lat.toFixed(4)}|${lon.toFixed(4)}|${model}|${nonce}|${forceLive ? '1' : '0'}`;
 }
 
 export default function App() {
@@ -140,11 +186,25 @@ export default function App() {
   const [activeModel, setActiveModel] = useState<WeatherModel>(readInitialModel);
   const [windyApiKey, setWindyApiKey] = useState<string>(readInitialWindyKey);
   const [location, setLocation] = useState<LocationPoint>(readInitialLocation);
-  const [reloadNonce, setReloadNonce] = useState<number>(0);
+
+  const [isAdmin, setIsAdmin] = useState<boolean>(isAdminSessionActive);
+  const [accessPolicy, setAccessPolicy] = useState<PublicAccessPolicy>(
+    readPublicAccessPolicy,
+  );
+  const [manifest, setManifest] = useState<SnapshotManifest | null>(null);
+
+  const [reloadState, setReloadState] = useState<{ nonce: number; forceLive: boolean }>({
+    nonce: 0,
+    forceLive: false,
+  });
 
   const [bundle, setBundle] = useState<FullForecastBundle | null>(null);
   const [settledKey, setSettledKey] = useState<string>('');
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
+  const [rateLimitBlock, setRateLimitBlock] = useState<{
+    key: string;
+    status: RateLimitStatus;
+  } | null>(null);
 
   const [selectedEventId, setSelectedEventId] = useState<string>('');
   const [scrubberState, setScrubberState] = useState<{
@@ -155,17 +215,34 @@ export default function App() {
   const [pickerTelemetry, setPickerTelemetry] =
     useState<WindyPickerTelemetry | null>(null);
   const [methodologyOpen, setMethodologyOpen] = useState<boolean>(false);
+  const [adminOpen, setAdminOpen] = useState<boolean>(false);
 
   const t = getStrings(locale);
   const currentRequestKey = makeRequestKey(
     location.lat,
     location.lon,
     activeModel,
-    reloadNonce,
+    reloadState.nonce,
+    reloadState.forceLive,
   );
   const loading = settledKey !== currentRequestKey;
   const errorMessage =
     errorState && errorState.key === currentRequestKey ? errorState.message : null;
+  const activeRateLimit =
+    rateLimitBlock && rateLimitBlock.key === currentRequestKey
+      ? rateLimitBlock.status
+      : null;
+
+  // Load preloaded snapshot manifest once on mount
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSnapshotManifest().then((m) => {
+      if (!cancelled) setManifest(m);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Persist user preferences & keep URL bookmarkable
   useEffect(() => {
@@ -201,16 +278,34 @@ export default function App() {
     }
   }, [location, activeModel]);
 
-  // Fetch multi-point atmospheric forecast for the active location & model
+  // Preload-first forecast loader with public rate-limit protection for live custom fallbacks
   useEffect(() => {
     let cancelled = false;
-    const reqKey = makeRequestKey(location.lat, location.lon, activeModel, reloadNonce);
+    const reqKey = makeRequestKey(
+      location.lat,
+      location.lon,
+      activeModel,
+      reloadState.nonce,
+      reloadState.forceLive,
+    );
 
-    void fetchFullForecast(location, activeModel, true)
+    void fetchFullForecast(location, activeModel, true, {
+      forceLive: reloadState.forceLive,
+      beforeLiveFetch: () => {
+        const status = checkPublicLiveAccess(isAdmin, accessPolicy);
+        if (!status.allowed) {
+          throw new RateLimitBlockError(status);
+        }
+      },
+      onLiveFetchComplete: () => {
+        recordLiveApiUsage();
+      },
+    })
       .then((result) => {
         if (cancelled) return;
         setBundle(result);
         setErrorState(null);
+        setRateLimitBlock(null);
         setSettledKey(reqKey);
         setSelectedEventId((prevId) => {
           const matching = result.events.find((ev) => ev.id === prevId);
@@ -219,24 +314,31 @@ export default function App() {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        if (err instanceof RateLimitBlockError) {
+          setRateLimitBlock({ key: reqKey, status: err.status });
+          setErrorState(null);
+          setSettledKey(reqKey);
+          return;
+        }
         const msg =
           err instanceof Error
             ? err.message
             : 'Failed to load atmospheric forecast data. Please retry.';
         setErrorState({ key: reqKey, message: msg });
+        setRateLimitBlock(null);
         setSettledKey(reqKey);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [location, activeModel, reloadNonce]);
+  }, [location, activeModel, reloadState, isAdmin, accessPolicy]);
 
   const displayLocation: LocationPoint = useMemo(() => {
     if (
       bundle &&
-      Math.abs(bundle.location.lat - location.lat) < 0.01 &&
-      Math.abs(bundle.location.lon - location.lon) < 0.01
+      Math.abs(bundle.location.lat - location.lat) < 0.18 &&
+      Math.abs(bundle.location.lon - location.lon) < 0.18
     ) {
       return {
         ...location,
@@ -296,13 +398,20 @@ export default function App() {
   const handleSelectLocation = useCallback((loc: LocationPoint) => {
     setPickerTelemetry(null);
     setIsPlaying(false);
-    setLocation(loc);
+    setReloadState((prev) => ({ nonce: prev.nonce, forceLive: false }));
+    setLocation(enrichWithCatalogMatch(loc));
   }, []);
 
   const handleMapClickLocation = useCallback((lat: number, lon: number) => {
     setPickerTelemetry(null);
     setIsPlaying(false);
-    setLocation(reverseLabelLocation(lat, lon));
+    setReloadState((prev) => ({ nonce: prev.nonce, forceLive: false }));
+    const near = findNearestPreloadedCity(lat, lon, 18);
+    if (near) {
+      setLocation(near);
+    } else {
+      setLocation(reverseLabelLocation(lat, lon));
+    }
   }, []);
 
   const handleSelectEvent = useCallback((eventId: string) => {
@@ -325,6 +434,33 @@ export default function App() {
     }
   }, []);
 
+  const handleUpdatePolicy = useCallback((nextPolicy: PublicAccessPolicy) => {
+    savePublicAccessPolicy(nextPolicy);
+    setAccessPolicy(nextPolicy);
+  }, []);
+
+  const handleAdminLoginSuccess = useCallback(() => {
+    setAdminSession(true);
+    setIsAdmin(true);
+  }, []);
+
+  const handleAdminLogout = useCallback(() => {
+    setAdminSession(false);
+    setIsAdmin(false);
+    setAdminOpen(false);
+  }, []);
+
+  const handleForceLiveRefresh = useCallback(() => {
+    clearForecastCache();
+    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: true }));
+  }, []);
+
+  const handleClearAllCaches = useCallback(() => {
+    clearForecastCache();
+    void fetchSnapshotManifest(true).then((m) => setManifest(m));
+    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: false }));
+  }, []);
+
   const handleTogglePlay = useCallback(() => {
     setIsPlaying((prev) => !prev);
   }, []);
@@ -339,9 +475,14 @@ export default function App() {
   );
 
   const handleRetry = useCallback(() => {
-    clearForecastCache();
-    setReloadNonce((n) => n + 1);
+    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: prev.forceLive }));
   }, []);
+
+  const snapshotSlotLabel = useMemo(() => {
+    const slotId = bundle?.snapshotSlotId ?? manifest?.slotId;
+    if (!slotId) return undefined;
+    return formatRefreshSlotLabel(slotId, locale);
+  }, [bundle?.snapshotSlotId, manifest?.slotId, locale]);
 
   const updatedLabel = useMemo(() => {
     if (!bundle) return '';
@@ -364,13 +505,15 @@ export default function App() {
         activeModel={activeModel}
         locale={locale}
         loading={loading}
-        windyApiKey={windyApiKey}
         presets={PRESET_LOCATIONS}
+        isAdmin={isAdmin}
+        forecastSource={bundle?.source}
+        snapshotSlotLabel={snapshotSlotLabel}
         onSelectLocation={handleSelectLocation}
         onChangeModel={setActiveModel}
         onChangeLocale={setLocale}
-        onUpdateWindyKey={handleUpdateWindyKey}
         onOpenMethodology={() => setMethodologyOpen(true)}
+        onOpenAdmin={() => setAdminOpen(true)}
         onSearchLocations={searchLocations}
       />
 
@@ -379,6 +522,48 @@ export default function App() {
           className="app-container"
           style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}
         >
+          {/* Public Live Rate-Limit Notice with Instant Preloaded Japan Shortcuts */}
+          {activeRateLimit && (
+            <div className="rate-limit-banner" role="alert" id="rate-limit-banner">
+              <div className="rate-limit-banner-head">
+                <span className="rate-limit-banner-title">
+                  <ShieldAlert size={16} />
+                  {activeRateLimit.reason === 'disabled'
+                    ? t.rateLimit.disabledTitle
+                    : activeRateLimit.reason === 'quota'
+                      ? t.rateLimit.quotaTitle
+                      : t.rateLimit.cooldownTitle}
+                </span>
+                <span className="rate-limit-banner-meta mono">
+                  {activeRateLimit.usedLastHour}/{activeRateLimit.hourlyLimit}{' '}
+                  {locale === 'zh' ? '次/小时' : 'live/hr'}
+                </span>
+              </div>
+              <p className="rate-limit-banner-body">
+                {activeRateLimit.reason === 'disabled'
+                  ? t.rateLimit.disabledMessage
+                  : activeRateLimit.reason === 'quota'
+                    ? `${t.rateLimit.quotaMessage} (${t.rateLimit.retryInPrefix} ${Math.max(1, activeRateLimit.retryAfterSec)} ${t.rateLimit.secondsUnit})`
+                    : `${t.rateLimit.cooldownMessage} (${t.rateLimit.retryInPrefix} ${Math.max(1, activeRateLimit.retryAfterSec)} ${t.rateLimit.secondsUnit})`}
+              </p>
+              <div className="rate-limit-banner-actions">
+                <span className="rate-limit-shortcuts-label">
+                  {t.rateLimit.preloadedHint}
+                </span>
+                {PRESET_LOCATIONS.slice(0, 6).map((preset) => (
+                  <button
+                    key={preset.slug ?? preset.name}
+                    type="button"
+                    className="obs-preset-btn"
+                    onClick={() => handleSelectLocation(preset)}
+                  >
+                    {formatLocationDisplayName(preset, locale)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {errorMessage && (
             <div className="status-banner" role="alert" id="forecast-error-banner">
               <span>{errorMessage}</span>
@@ -432,6 +617,9 @@ export default function App() {
               alternateEvent={activeAlternateEvent}
               locale={locale}
               pickerTelemetry={pickerTelemetry}
+              source={bundle?.source}
+              snapshotSlotLabel={snapshotSlotLabel}
+              generatedAtMs={bundle?.generatedAtMs}
               onOpenMethodology={() => setMethodologyOpen(true)}
             />
           </section>
@@ -455,7 +643,7 @@ export default function App() {
                       className="mono"
                       style={{ marginLeft: '12px', color: 'var(--text-muted)' }}
                     >
-                      {locale === 'zh' ? `更新 ${updatedLabel}` : `Updated ${updatedLabel}`}
+                      {locale === 'zh' ? `快照更新 ${updatedLabel}` : `Snapshot ${updatedLabel}`}
                     </span>
                   )}
                 </p>
@@ -500,8 +688,8 @@ export default function App() {
           <div>
             <strong>RosySky · 霞光观测台</strong> —{' '}
             {locale === 'zh'
-              ? '基于地球曲率抛物线光路追踪、CAMS 550nm 气溶胶消光模型与 GFS/ECMWF 双模式数据'
-              : 'Earth-curvature parabolic ray tracing, CAMS 550nm aerosol extinction & dual GFS/ECMWF atmospheric profiles'}
+              ? '日本主要城市每日 5 次定时预载刷新（01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST）· 基于地球曲率光路追踪与 CAMS 气溶胶模型'
+              : 'Scheduled 5×/day preloaded forecasts for Japan major cities (01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST) · Earth-curvature ray tracing & CAMS AOD'}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center' }}>
             <span>
@@ -543,6 +731,24 @@ export default function App() {
         open={methodologyOpen}
         locale={locale}
         onClose={() => setMethodologyOpen(false)}
+      />
+
+      <AdminConsoleModal
+        open={adminOpen}
+        isAdmin={isAdmin}
+        locale={locale}
+        location={displayLocation}
+        bundle={bundle}
+        manifest={manifest}
+        windyApiKey={windyApiKey}
+        policy={accessPolicy}
+        onClose={() => setAdminOpen(false)}
+        onLoginSuccess={handleAdminLoginSuccess}
+        onLogout={handleAdminLogout}
+        onUpdateWindyKey={handleUpdateWindyKey}
+        onUpdatePolicy={handleUpdatePolicy}
+        onForceLiveRefresh={handleForceLiveRefresh}
+        onClearAllCaches={handleClearAllCaches}
       />
     </div>
   );

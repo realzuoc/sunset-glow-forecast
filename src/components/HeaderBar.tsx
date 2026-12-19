@@ -2,16 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import {
   BookOpen,
-  Check,
-  ExternalLink,
+  Database,
   Loader2,
+  Lock,
   MapPin,
-  RotateCcw,
+  Radio,
   Search,
-  Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import type { Locale, LocationPoint, WeatherModel } from '../engine/types';
+import type {
+  ForecastSource,
+  Locale,
+  LocationPoint,
+  WeatherModel,
+} from '../engine/types';
 import { formatLocationDisplayName, getStrings } from '../i18n/translations';
 
 export interface HeaderBarProps {
@@ -19,13 +24,15 @@ export interface HeaderBarProps {
   activeModel: WeatherModel;
   locale: Locale;
   loading: boolean;
-  windyApiKey: string;
   presets: LocationPoint[];
+  isAdmin: boolean;
+  forecastSource?: ForecastSource;
+  snapshotSlotLabel?: string;
   onSelectLocation: (loc: LocationPoint) => void;
   onChangeModel: (model: WeatherModel) => void;
   onChangeLocale: (locale: Locale) => void;
-  onUpdateWindyKey: (key: string) => void;
   onOpenMethodology: () => void;
+  onOpenAdmin: () => void;
   onSearchLocations: (query: string, locale: Locale) => Promise<LocationPoint[]>;
 }
 
@@ -61,13 +68,15 @@ export function HeaderBar({
   activeModel,
   locale,
   loading,
-  windyApiKey,
   presets,
+  isAdmin,
+  forecastSource,
+  snapshotSlotLabel,
   onSelectLocation,
   onChangeModel,
   onChangeLocale,
-  onUpdateWindyKey,
   onOpenMethodology,
+  onOpenAdmin,
   onSearchLocations,
 }: HeaderBarProps) {
   const t = getStrings(locale);
@@ -84,12 +93,6 @@ export function HeaderBar({
   // Geolocation state
   const [locating, setLocating] = useState(false);
   const [locateMessage, setLocateMessage] = useState<string | null>(null);
-
-  // Settings popover state
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [draftKey, setDraftKey] = useState(windyApiKey);
-  const [savedNotice, setSavedNotice] = useState(false);
-  const settingsContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Debounced search effect (async only — avoids synchronous setState inside effect)
   useEffect(() => {
@@ -119,7 +122,7 @@ export function HeaderBar({
     return () => window.clearTimeout(timer);
   }, [query, locale, onSearchLocations]);
 
-  // Outside-click & Escape handling for search dropdown and settings popover
+  // Outside-click & Escape handling for search dropdown
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -131,20 +134,11 @@ export function HeaderBar({
       ) {
         setDropdownOpen(false);
       }
-      if (
-        settingsOpen &&
-        settingsContainerRef.current &&
-        target &&
-        !settingsContainerRef.current.contains(target)
-      ) {
-        setSettingsOpen(false);
-      }
     };
 
     const handleGlobalKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (dropdownOpen) setDropdownOpen(false);
-        if (settingsOpen) setSettingsOpen(false);
+      if (event.key === 'Escape' && dropdownOpen) {
+        setDropdownOpen(false);
       }
     };
 
@@ -154,7 +148,7 @@ export function HeaderBar({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleGlobalKey);
     };
-  }, [dropdownOpen, settingsOpen]);
+  }, [dropdownOpen]);
 
   // Auto-clear geolocation feedback toast
   useEffect(() => {
@@ -234,34 +228,28 @@ export function HeaderBar({
     );
   };
 
-  const handleToggleSettings = () => {
-    setSettingsOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setDraftKey(windyApiKey);
-        setSavedNotice(false);
-      }
-      return next;
-    });
-  };
-
-  const handleSaveWindyKey = () => {
-    onUpdateWindyKey(draftKey.trim());
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1800);
-  };
-
-  const handleResetWindyKey = () => {
-    setDraftKey('');
-    onUpdateWindyKey('');
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1800);
-  };
-
   const currentLocName = formatLocationDisplayName(location, locale);
   const showDropdown = dropdownOpen && query.trim().length > 0;
   const activeDescendantId =
     showDropdown && highlightedIdx >= 0 ? `search-result-option-${highlightedIdx}` : undefined;
+
+  const sourcePillText =
+    forecastSource === 'snapshot'
+      ? snapshotSlotLabel
+        ? `${t.source.snapshotShort} · ${snapshotSlotLabel}`
+        : t.source.snapshotShort
+      : forecastSource === 'live'
+        ? t.source.liveShort
+        : forecastSource === 'cached_live'
+          ? t.source.cachedLiveShort
+          : null;
+
+  const sourceTooltip =
+    forecastSource === 'snapshot'
+      ? t.source.snapshotTooltip
+      : forecastSource === 'cached_live'
+        ? t.source.cachedLiveTooltip
+        : t.source.liveTooltip;
 
   return (
     <header className="obs-header">
@@ -414,7 +402,14 @@ export function HeaderBar({
                           onClick={() => handleChooseResult(item)}
                         >
                           <span className="obs-search-option-main">
-                            <span className="obs-search-option-name">{display}</span>
+                            <span className="obs-search-option-title-row">
+                              <span className="obs-search-option-name">{display}</span>
+                              {item.isPreloaded ? (
+                                <span className="obs-preloaded-badge">
+                                  {t.header.preloadedBadge}
+                                </span>
+                              ) : null}
+                            </span>
                             {secondaryParts.length > 0 ? (
                               <span className="obs-search-option-sub">
                                 {secondaryParts.join(', ')}
@@ -460,7 +455,7 @@ export function HeaderBar({
             ) : null}
           </div>
 
-          {/* Right Controls: NWP Model Switcher, Locale, Settings, Methodology */}
+          {/* Right Controls: NWP Model Switcher, Locale, Methodology, Admin */}
           <div className="obs-controls">
             <div
               className="obs-segmented"
@@ -504,107 +499,6 @@ export function HeaderBar({
               {locale === 'en' ? '中文' : 'EN'}
             </button>
 
-            <div className="obs-settings-anchor" ref={settingsContainerRef}>
-              <button
-                id="settings-btn"
-                type="button"
-                className={`obs-toolbar-btn obs-toolbar-btn--icon${
-                  settingsOpen ? ' obs-toolbar-btn--active' : ''
-                }`}
-                onClick={handleToggleSettings}
-                aria-expanded={settingsOpen}
-                aria-controls="settings-popover"
-                aria-label={t.header.settingsLabel}
-                title={t.header.settingsLabel}
-              >
-                <Settings size={15} />
-              </button>
-
-              {settingsOpen ? (
-                <div
-                  id="settings-popover"
-                  className="settings-popover"
-                  role="dialog"
-                  aria-label={t.settings.title}
-                >
-                  <div className="settings-popover-header">
-                    <span className="settings-popover-title">{t.settings.title}</span>
-                    <button
-                      id="settings-close-btn"
-                      type="button"
-                      className="obs-search-clear"
-                      style={{ position: 'static', transform: 'none' }}
-                      onClick={() => setSettingsOpen(false)}
-                      aria-label={t.settings.closeLabel}
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-
-                  <div>
-                    <label htmlFor="windy-key-input" className="settings-field-label">
-                      {t.settings.windyKeyLabel}
-                    </label>
-                    <input
-                      id="windy-key-input"
-                      type="text"
-                      className="settings-input"
-                      value={draftKey}
-                      onChange={(e) => setDraftKey(e.target.value)}
-                      placeholder={t.settings.windyKeyPlaceholder}
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                  </div>
-
-                  <p className="settings-hint">{t.settings.windyKeyHint}</p>
-
-                  <div className="settings-status-row">
-                    <span>
-                      <span className="settings-status-dot" aria-hidden="true" />
-                      {windyApiKey.trim()
-                        ? t.settings.windyKeyActive
-                        : t.settings.windyKeyFallback}
-                    </span>
-                    <a
-                      href="https://api.windy.com/keys"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    >
-                      <span>{t.settings.getKeyLink}</span>
-                      <ExternalLink size={11} />
-                    </a>
-                  </div>
-
-                  <div className="settings-actions">
-                    <button
-                      id="windy-key-save-btn"
-                      type="button"
-                      className="obs-btn obs-btn--primary"
-                      onClick={handleSaveWindyKey}
-                      style={{ flex: 1 }}
-                    >
-                      {savedNotice ? <Check size={14} /> : null}
-                      <span>
-                        {savedNotice ? t.settings.savedFeedback : t.settings.saveBtn}
-                      </span>
-                    </button>
-                    <button
-                      id="windy-key-reset-btn"
-                      type="button"
-                      className="obs-btn obs-btn--ghost"
-                      onClick={handleResetWindyKey}
-                      title={t.settings.resetBtn}
-                    >
-                      <RotateCcw size={13} />
-                      <span>{t.settings.resetBtn}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
             <button
               id="methodology-btn"
               type="button"
@@ -616,31 +510,66 @@ export function HeaderBar({
               <BookOpen size={15} />
               <span className="obs-guide-label">{t.header.methodologyLabel}</span>
             </button>
+
+            <button
+              id="admin-trigger-btn"
+              type="button"
+              className={`obs-toolbar-btn obs-admin-btn${
+                isAdmin ? ' obs-admin-btn--root' : ''
+              }`}
+              onClick={onOpenAdmin}
+              aria-label={isAdmin ? t.header.adminConsoleAria : t.header.adminOpenAria}
+              title={isAdmin ? t.header.adminConsoleAria : t.header.adminOpenAria}
+            >
+              {isAdmin ? <ShieldCheck size={14} /> : <Lock size={14} />}
+              <span className="obs-admin-label">
+                {isAdmin ? t.header.adminRootLabel : t.header.adminLabel}
+              </span>
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Quick-Preset Photography Locations Strip */}
-      {presets.length > 0 ? (
+      {/* Quick-Preset Photography Locations Strip & Forecast Source Indicator */}
+      {presets.length > 0 || sourcePillText ? (
         <nav className="obs-presets-wrap" aria-label={t.header.presetsLabel}>
           <div className="app-container">
-            <div className="obs-presets-bar">
-              <span className="obs-presets-label">{t.header.presetsLabel}</span>
-              {presets.map((preset, idx) => {
-                const active = isSamePreset(preset, location);
-                return (
-                  <button
-                    key={`${preset.name}-${idx}`}
-                    id={`preset-btn-${idx}`}
-                    type="button"
-                    className={`obs-preset-btn${active ? ' obs-preset-btn--active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => onSelectLocation(preset)}
-                  >
-                    {formatLocationDisplayName(preset, locale)}
-                  </button>
-                );
-              })}
+            <div className="obs-presets-row">
+              {presets.length > 0 ? (
+                <div className="obs-presets-bar">
+                  <span className="obs-presets-label">{t.header.presetsLabel}</span>
+                  {presets.map((preset, idx) => {
+                    const active = isSamePreset(preset, location);
+                    return (
+                      <button
+                        key={`${preset.name}-${idx}`}
+                        id={`preset-btn-${idx}`}
+                        type="button"
+                        className={`obs-preset-btn${active ? ' obs-preset-btn--active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => onSelectLocation(preset)}
+                      >
+                        {formatLocationDisplayName(preset, locale)}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {sourcePillText && forecastSource ? (
+                <span
+                  id="header-source-pill"
+                  className={`obs-source-pill obs-source-pill--${forecastSource}`}
+                  title={sourceTooltip}
+                >
+                  {forecastSource === 'snapshot' ? (
+                    <Database size={11} aria-hidden="true" />
+                  ) : (
+                    <Radio size={11} aria-hidden="true" />
+                  )}
+                  <span>{sourcePillText}</span>
+                </span>
+              ) : null}
             </div>
           </div>
         </nav>

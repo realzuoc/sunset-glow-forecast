@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
-import { BookOpen, Crosshair, Sunrise, Sunset } from 'lucide-react';
+import { BookOpen, Clock, Crosshair, Database, Radio, Sunrise, Sunset } from 'lucide-react';
 import type {
   EventForecast,
+  ForecastSource,
   Locale,
   UncertaintyLevel,
   WindyPickerTelemetry,
@@ -12,7 +13,9 @@ import {
   formatCloudPhase,
   formatDayLabel,
   formatEventKind,
+  formatForecastSource,
   formatPhenomenonTitle,
+  formatShortDateLabel,
   formatTierLabel,
   formatUncertaintyLevel,
   getStrings,
@@ -24,6 +27,9 @@ export interface ForecastDossierProps {
   alternateEvent?: EventForecast | null;
   locale: Locale;
   pickerTelemetry: WindyPickerTelemetry | null;
+  source?: ForecastSource;
+  snapshotSlotLabel?: string;
+  generatedAtMs?: number;
   onOpenMethodology: () => void;
 }
 
@@ -47,11 +53,23 @@ function getAgreementStatus(
   return 'divergent';
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatUtcTarget(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`;
+}
+
 export function ForecastDossier({
   event,
   alternateEvent,
   locale,
   pickerTelemetry,
+  source,
+  snapshotSlotLabel,
+  generatedAtMs,
   onOpenMethodology,
 }: ForecastDossierProps) {
   const t = getStrings(locale);
@@ -139,6 +157,30 @@ export function ForecastDossier({
     '--dossier-accent': tierColor,
   } as CSSProperties;
 
+  const eventKindText = formatEventKind(event.geometry.kind, locale);
+  const shortDateText = formatShortDateLabel(event.geometry.dateISO, locale);
+  const targetVerificationLine =
+    locale === 'zh'
+      ? `${t.dossier.targetValidPrefix}${eventKindText} ${event.geometry.localTimeStr} (${shortDateText})`
+      : `${t.dossier.targetValidPrefix} ${eventKindText} ${event.geometry.localTimeStr} (${shortDateText})`;
+  const targetUtcText = formatUtcTarget(event.geometry.eventTimestampMs);
+
+  const sourceBadgeText = source
+    ? source === 'snapshot' && snapshotSlotLabel
+      ? `${formatForecastSource(source, locale)} · ${snapshotSlotLabel}`
+      : formatForecastSource(source, locale)
+    : null;
+  const sourceBaseTooltip =
+    source === 'snapshot'
+      ? t.source.snapshotTooltip
+      : source === 'cached_live'
+        ? t.source.cachedLiveTooltip
+        : t.source.liveTooltip;
+  const sourceBadgeTooltip =
+    typeof generatedAtMs === 'number' && Number.isFinite(generatedAtMs)
+      ? `${sourceBaseTooltip} (${t.source.generatedPrefix}: ${formatUtcTarget(generatedAtMs)})`
+      : sourceBaseTooltip;
+
   return (
     <aside
       id="forecast-dossier-panel"
@@ -153,12 +195,37 @@ export function ForecastDossier({
             {isSunrise ? <Sunrise size={14} /> : <Sunset size={14} />}
             <span>
               {formatDayLabel(event.geometry.dayIndex, event.geometry.dateISO, locale)} ·{' '}
-              {formatEventKind(event.geometry.kind, locale)} {event.geometry.localTimeStr}
+              {eventKindText} {event.geometry.localTimeStr}
             </span>
           </span>
           <span className="dossier-tier-tag" title={`${tierInfo.label} (${tierInfo.range})`}>
             <span>{tierInfo.label}</span>
           </span>
+        </div>
+
+        <div id="dossier-target-verification" className="dossier-verify-bar">
+          <span
+            className="dossier-verify-line"
+            title={`${t.dossier.targetUtcLabel}: ${targetUtcText}`}
+          >
+            <Clock size={12} aria-hidden="true" />
+            <span>{targetVerificationLine}</span>
+          </span>
+
+          {source && sourceBadgeText ? (
+            <span
+              id="dossier-source-badge"
+              className={`dossier-source-badge dossier-source-badge--${source}`}
+              title={sourceBadgeTooltip}
+            >
+              {source === 'snapshot' ? (
+                <Database size={11} aria-hidden="true" />
+              ) : (
+                <Radio size={11} aria-hidden="true" />
+              )}
+              <span>{sourceBadgeText}</span>
+            </span>
+          ) : null}
         </div>
 
         <div className="dossier-hero-metrics">

@@ -7,5 +7,17 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor',
+              test: /node_modules[\\/](react|react-dom|lucide-react)/,
+            },
+          ],
+        },
+      },
+    },
   },
 })

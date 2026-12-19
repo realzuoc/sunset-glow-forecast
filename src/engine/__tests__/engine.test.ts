@@ -490,10 +490,168 @@ describe('SunsetBot Radiative Transfer & Vividness Scenario Sanity Checks', () =
     expect(classifyVividnessTier(2.1)).toBe('century');
 
     expect(vividnessToProbability(0)).toBe(0);
-    expect(vividnessToProbability(0.05)).toBe(12);
-    expect(vividnessToProbability(0.5)).toBe(56);
-    expect(vividnessToProbability(1.0)).toBe(84);
-    expect(vividnessToProbability(2.0)).toBe(98);
+    expect(vividnessToProbability(0.05)).toBe(9);
+    expect(vividnessToProbability(0.2)).toBe(24);
+    expect(vividnessToProbability(0.4)).toBe(42);
+    expect(vividnessToProbability(0.6)).toBe(56);
+    expect(vividnessToProbability(0.8)).toBe(68);
+    expect(vividnessToProbability(1.0)).toBe(78);
+    expect(vividnessToProbability(1.5)).toBe(90);
+    expect(vividnessToProbability(2.0)).toBe(95);
+    expect(vividnessToProbability(2.5)).toBe(97);
+    expect(vividnessToProbability(3.0)).toBe(97);
+  });
+
+  it('occludes 80% high Cs beneath a 95% low-cloud deck (both gridded and sub-grid cloudLow) to vividnessIndex < 0.35', () => {
+    const osakaSunset = computeSolarEvent(
+      34.69,
+      135.5,
+      '2026-12-19',
+      0,
+      'sunset',
+      9 * 3600,
+    );
+
+    // Case 1: 95% low stratus explicitly resolved on pressure levels underneath 80% high Cs
+    const griddedCols = makeStandardColumns(
+      34.69,
+      135.5,
+      osakaSunset.azimuthDeg,
+      {
+        aod550: 0.15,
+        rh2m: 72,
+        cloudFn: (dist, alt) => {
+          if (dist <= 150 && alt <= 1.6) {
+            return { cloudCover: 95, rh: 96 };
+          }
+          if (dist <= 200 && alt >= 7.0 && alt <= 10.5) {
+            return { cloudCover: 80, rh: 90 };
+          }
+          return { cloudCover: 0, rh: 35 };
+        },
+      },
+    );
+    const griddedForecast = buildEventForecast(
+      'gfs',
+      osakaSunset,
+      griddedCols,
+      9 * 3600,
+    );
+    expect(griddedForecast.vividnessIndex).toBeLessThan(0.35);
+    expect(griddedForecast.peakPoint.attenuatedLuminance).toBeLessThan(25);
+
+    // Case 2: Thin sub-grid 95% low-cloud deck reported via obsCol.cloudLow beneath 80% high Cs
+    const subgridCols = makeStandardColumns(
+      34.69,
+      135.5,
+      osakaSunset.azimuthDeg,
+      {
+        aod550: 0.12,
+        rh2m: 68,
+        cloudFn: (dist, alt) => {
+          if (dist <= 200 && alt >= 7.0 && alt <= 10.5) {
+            return { cloudCover: 80, rh: 90 };
+          }
+          return { cloudCover: 0, rh: 35 };
+        },
+      },
+    ).map((col) =>
+      col.distanceKm <= 100
+        ? { ...col, cloudLow: 95, cloudTotal: Math.max(col.cloudTotal, 95) }
+        : col,
+    );
+    const subgridForecast = buildEventForecast(
+      'gfs',
+      osakaSunset,
+      subgridCols,
+      9 * 3600,
+    );
+    expect(subgridForecast.clouds.lowCloudPct).toBeGreaterThanOrEqual(95);
+    expect(subgridForecast.vividnessIndex).toBeLessThan(0.35);
+    expect(subgridForecast.peakPoint.attenuatedLuminance).toBeLessThan(25);
+  });
+
+  it('strongly degrades textbook sunset glow under active precipitation (precipMm = 2.5)', () => {
+    const cloudFn = (dist: number, alt: number) => {
+      if (dist <= 200 && alt >= 5.5 && alt <= 9.5) {
+        return { cloudCover: 75, rh: 90, dewSpreadC: 1.0 };
+      }
+      return { cloudCover: 0, rh: 30 };
+    };
+
+    const dryCols = makeStandardColumns(
+      31.23,
+      121.47,
+      shanghaiSunset.azimuthDeg,
+      { aod550: 0.12, rh2m: 50, pblHeightM: 1200, precipMm: 0, cloudFn },
+    );
+    const rainyCols = makeStandardColumns(
+      31.23,
+      121.47,
+      shanghaiSunset.azimuthDeg,
+      { aod550: 0.12, rh2m: 50, pblHeightM: 1200, precipMm: 2.5, cloudFn },
+    );
+
+    const dryForecast = buildEventForecast(
+      'gfs',
+      shanghaiSunset,
+      dryCols,
+      8 * 3600,
+    );
+    const rainyForecast = buildEventForecast(
+      'gfs',
+      shanghaiSunset,
+      rainyCols,
+      8 * 3600,
+    );
+
+    expect(dryForecast.vividnessIndex).toBeGreaterThanOrEqual(1.2);
+    expect(rainyForecast.vividnessIndex).toBeLessThan(
+      dryForecast.vividnessIndex * 0.35,
+    );
+    expect(rainyForecast.vividnessIndex).toBeLessThan(0.5);
+  });
+
+  it('keeps ordinary partial cirrus (50% high + 45% upstream mid blocking + AOD 0.22) below 1.05 without overclaiming Premium/Century Burn', () => {
+    const tokyoSunset = computeSolarEvent(
+      35.68,
+      139.77,
+      '2026-12-19',
+      0,
+      'sunset',
+      9 * 3600,
+    );
+
+    const partialCirrusCols = makeStandardColumns(
+      35.68,
+      139.77,
+      tokyoSunset.azimuthDeg,
+      {
+        aod550: 0.22,
+        rh2m: 55,
+        cloudFn: (dist, alt) => {
+          if (dist <= 200 && alt >= 7.0 && alt <= 11.0) {
+            return { cloudCover: 50, rh: 85 };
+          }
+          if (dist >= 150 && dist <= 500 && alt >= 2.5 && alt <= 5.5) {
+            return { cloudCover: 45, rh: 82 };
+          }
+          return { cloudCover: 0, rh: 35 };
+        },
+      },
+    );
+    const forecast = buildEventForecast(
+      'gfs',
+      tokyoSunset,
+      partialCirrusCols,
+      9 * 3600,
+    );
+
+    expect(forecast.vividnessIndex).toBeLessThan(1.05);
+    expect(forecast.vividnessIndex).toBeGreaterThan(0.4);
+    expect(['typical_big', 'premium_big', 'century']).not.toContain(
+      forecast.tier,
+    );
   });
 });
 

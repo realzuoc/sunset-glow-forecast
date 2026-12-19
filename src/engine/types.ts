@@ -31,14 +31,19 @@ export const RAY_SAMPLE_DISTANCES_KM = [
 ] as const;
 
 export interface LocationPoint {
+  slug?: string;
   name: string;
   nameZh?: string;
+  nameJa?: string;
+  region?: string;
   admin?: string;
   country?: string;
+  aliases?: string[];
   lat: number;
   lon: number;
   elevationM?: number;
   timezone?: string;
+  isPreloaded?: boolean;
 }
 
 export interface PressureSample {
@@ -282,6 +287,61 @@ export interface EventForecast {
   shootBrief: ShootBrief;
 }
 
+export type ForecastSource = 'snapshot' | 'live' | 'cached_live';
+
+export type RefreshSlotId =
+  | 'late_night'
+  | 'before_sunrise'
+  | 'morning'
+  | 'afternoon'
+  | 'before_sunset';
+
+export interface SnapshotManifestCity {
+  slug: string;
+  name: string;
+  nameZh?: string;
+  nameJa?: string;
+  region?: string;
+  country?: string;
+  lat: number;
+  lon: number;
+  elevationM?: number;
+  timezone: string;
+  generatedAtMs: number;
+  slotId: RefreshSlotId;
+  todaySunsetVividness?: number;
+  tomorrowSunsetVividness?: number;
+}
+
+export interface SnapshotManifest {
+  version: number;
+  generatedAtMs: number;
+  slotId: RefreshSlotId;
+  nextScheduledUpdateMs: number;
+  scheduleJst: readonly string[];
+  cities: SnapshotManifestCity[];
+}
+
+export interface PreloadedCitySnapshot {
+  version: number;
+  slug: string;
+  location: LocationPoint;
+  generatedAtMs: number;
+  slotId: RefreshSlotId;
+  nextScheduledUpdateMs: number;
+  timezone: string;
+  utcOffsetSeconds: number;
+  gfsEvents: EventForecast[];
+  ecmwfEvents?: EventForecast[];
+}
+
+export interface PublicAccessPolicy {
+  allowPublicLiveFallback: boolean;
+  publicCooldownSec: number;
+  publicHourlyQuota: number;
+  adminBypassLimits: boolean;
+}
+
 export interface FullForecastBundle {
   location: LocationPoint;
   generatedAtMs: number;
@@ -290,6 +350,10 @@ export interface FullForecastBundle {
   activeModel: WeatherModel;
   events: EventForecast[]; // 6 events: Today, Tomorrow, Day+2 x Sunrise/Sunset
   alternateModelEvents?: EventForecast[]; // Optional companion model for GFS vs ECMWF comparison
+  source?: ForecastSource;
+  snapshotSlotId?: RefreshSlotId;
+  snapshotSlug?: string;
+  nextScheduledUpdateMs?: number;
 }
 
 export interface WindyPickerTelemetry {

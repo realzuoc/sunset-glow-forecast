@@ -2,9 +2,9 @@
 
 .windy-stage {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  height: 540px;
-  min-height: 420px;
   border-radius: var(--radius-lg, 14px);
   overflow: hidden;
   background: var(--bg-inset, hsl(220, 24%, 7%));
@@ -15,10 +15,267 @@
   isolation: isolate;
 }
 
-.windy-stage--loading {
+/* Compact dark-glass Observatory Map Header Bar (outside iframe/canvas) */
+.windy-stage .wm-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  background: hsla(218, 24%, 10%, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-default, hsla(36, 24%, 88%, 0.14));
+  flex-shrink: 0;
+  z-index: 30;
+}
+
+.windy-stage .wm-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-md, 10px);
+  background: hsla(220, 26%, 6.5%, 0.9);
+  border: 1px solid var(--border-subtle, hsla(36, 24%, 88%, 0.1));
+}
+
+.windy-stage .wm-mode-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary, hsl(215, 14%, 68%));
+  font-family: var(--font-sans, 'Plus Jakarta Sans', 'Noto Sans SC', sans-serif);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast, 150ms) var(--ease-out, ease-out),
+    color var(--duration-fast, 150ms) var(--ease-out, ease-out),
+    border-color var(--duration-fast, 150ms) var(--ease-out, ease-out);
+}
+
+.windy-stage .wm-mode-btn:hover {
+  color: var(--text-primary, hsl(36, 26%, 93%));
+  background: hsla(36, 24%, 88%, 0.06);
+}
+
+.windy-stage .wm-mode-btn--active {
+  background: var(--accent-amber-soft, hsla(35, 92%, 62%, 0.15));
+  border-color: hsla(35, 92%, 62%, 0.45);
+  color: var(--accent-amber, hsl(35, 92%, 62%));
+  font-weight: 600;
+}
+
+.windy-stage .wm-embed-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.windy-stage .wm-pill-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.windy-stage .wm-pill-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: hsla(218, 20%, 15%, 0.7);
+  color: var(--text-secondary, hsl(215, 14%, 68%));
+  font-family: var(--font-sans, 'Plus Jakarta Sans', 'Noto Sans SC', sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 5.5px 8.5px;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--duration-fast, 150ms) var(--ease-out, ease-out),
+    color var(--duration-fast, 150ms) var(--ease-out, ease-out),
+    border-color var(--duration-fast, 150ms) var(--ease-out, ease-out);
+}
+
+.windy-stage .wm-pill-btn:hover {
+  background: hsla(36, 24%, 88%, 0.1);
+  color: var(--text-primary, hsl(36, 26%, 93%));
+}
+
+.windy-stage .wm-pill-btn--active {
+  background: var(--accent-amber-soft, hsla(35, 92%, 62%, 0.15));
+  border-color: hsla(35, 92%, 62%, 0.48);
+  color: var(--accent-amber, hsl(35, 92%, 62%));
+  font-weight: 600;
+}
+
+.windy-stage .wm-pill-btn--model {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  padding: 5.5px 8px;
+}
+
+.windy-stage .wm-pill-btn--model-active {
+  background: var(--accent-cyan-soft, hsla(197, 66%, 56%, 0.16));
+  border-color: hsla(197, 66%, 56%, 0.5);
+  color: var(--accent-cyan, hsl(197, 66%, 56%));
+  font-weight: 600;
+}
+
+.windy-stage .wm-header-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-default, hsla(36, 24%, 88%, 0.14));
+  flex-shrink: 0;
+}
+
+.windy-stage .wm-raypath-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.windy-stage .wm-header-meta-text {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  color: var(--text-secondary, hsl(215, 14%, 68%));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 540px Interactive Map Viewport */
+.windy-stage .wm-viewport {
+  position: relative;
+  width: 100%;
+  height: 540px;
+  min-height: 420px;
+  overflow: hidden;
+  background: var(--bg-inset, hsl(220, 24%, 7%));
+  isolation: isolate;
+}
+
+.windy-stage--loading .wm-viewport {
   background:
     radial-gradient(circle at 35% 30%, hsla(35, 92%, 62%, 0.08), transparent 55%),
     var(--bg-inset, hsl(220, 24%, 7%));
+}
+
+/* Mode 1: Windy Cloud Distribution Embed Pane */
+.windy-stage .wm-embed-pane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+  background: var(--bg-inset, hsl(220, 24%, 7%));
+}
+
+.windy-stage .wm-embed-pane--hidden {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.windy-stage .wm-embed-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--bg-inset, hsl(220, 24%, 7%));
+}
+
+/* Floating Solar Azimuth Bearing Compass Pill over cloud embed (clears Windy bottom timeline) */
+.windy-stage .wm-compass-pill {
+  position: absolute;
+  bottom: 64px;
+  left: 12px;
+  z-index: 20;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 7px 12px 7px 8px;
+  border-radius: var(--radius-md, 10px);
+  background: hsla(218, 22%, 9%, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid hsla(35, 92%, 62%, 0.34);
+  box-shadow: var(--shadow-sm, 0 2px 10px hsla(220, 40%, 3%, 0.45));
+}
+
+.windy-stage .wm-compass-svg {
+  flex-shrink: 0;
+  display: block;
+}
+
+.windy-stage .wm-compass-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.windy-stage .wm-compass-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.windy-stage .wm-compass-bearing {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--accent-amber, hsl(35, 92%, 62%));
+  font-variant-numeric: tabular-nums;
+}
+
+.windy-stage .wm-compass-event-tag {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-primary, hsl(36, 26%, 93%));
+  opacity: 0.86;
+}
+
+.windy-stage .wm-compass-caption {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-secondary, hsl(215, 14%, 68%));
+}
+
+/* Mode 2: Ray-Path & Upper Wind JS SDK Pane */
+.windy-stage .wm-raypath-pane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+}
+
+.windy-stage .wm-raypath-pane--hidden {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
 }
 
 /* Native Windy mount slot & persistent #windy host */
@@ -504,9 +761,46 @@
 }
 
 @media (max-width: 720px) {
-  .windy-stage {
+  .windy-stage .wm-header-bar {
+    padding: 8px 10px;
+    gap: 7px;
+  }
+
+  .windy-stage .wm-mode-switch {
+    width: 100%;
+  }
+
+  .windy-stage .wm-mode-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+
+  .windy-stage .wm-embed-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .windy-stage .wm-raypath-header-meta {
+    display: none;
+  }
+
+  .windy-stage .wm-viewport {
     height: 440px;
     min-height: 360px;
+  }
+
+  .windy-stage .wm-compass-pill {
+    bottom: 64px;
+    left: 8px;
+    max-width: calc(100% - 16px);
+    padding: 6px 10px 6px 7px;
+    gap: 8px;
+  }
+
+  .windy-stage .wm-compass-caption {
+    font-size: 10.5px;
   }
 
   .windy-stage .wm-layer-bar {

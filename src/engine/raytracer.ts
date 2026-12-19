@@ -34,7 +34,7 @@ const SOLAR_5500K_RGB: readonly [number, number, number] = [1.06, 0.98, 0.88];
 
 const RAYLEIGH_SEA_LEVEL_BETA_550 = 0.012; // km^-1
 const RAYLEIGH_SCALE_HEIGHT_KM = 8.5;
-const UPSTREAM_CLOUD_EXTINCTION_KM = 0.032; // km^-1 per unit (cf/100)^1.6
+const UPSTREAM_CLOUD_EXTINCTION_KM = 0.044; // km^-1 per unit (cf/100)^1.6
 
 const GRID_ALT_MAX_KM = 18.0;
 const GRID_ALT_STEP_KM = 0.5;
@@ -333,22 +333,23 @@ export function classifyVividnessTier(vividness: number): VividnessTier {
 
 const PROBABILITY_KNOTS: ReadonlyArray<readonly [number, number]> = [
   [0.0, 0],
-  [0.05, 12],
-  [0.2, 30],
-  [0.5, 56],
-  [0.8, 74],
-  [1.0, 84],
-  [1.5, 94],
-  [2.0, 98],
-  [2.5, 99],
+  [0.05, 9],
+  [0.2, 24],
+  [0.4, 42],
+  [0.6, 56],
+  [0.8, 68],
+  [1.0, 78],
+  [1.5, 90],
+  [2.0, 95],
+  [2.5, 97],
 ];
 
 /**
- * Smooth calibrated mapping from SunsetBot vividness index (0..2.50) to intuitive probability (0..99%).
+ * Smooth calibrated mapping from SunsetBot vividness index (0..2.50) to conservative probability (0..97%).
  */
 export function vividnessToProbability(vividness: number): number {
   if (vividness <= 0) return 0;
-  if (vividness >= 2.5) return 99;
+  if (vividness >= 2.5) return 97;
 
   for (let i = 0; i < PROBABILITY_KNOTS.length - 1; i++) {
     const [x0, y0] = PROBABILITY_KNOTS[i];
@@ -358,10 +359,10 @@ export function vividnessToProbability(vividness: number): number {
       // Smooth slight ease-out curve preserving exact knot values and strict monotonicity
       const s = t * t * (3 - 2 * t);
       const val = y0 + (y1 - y0) * (0.65 * t + 0.35 * s);
-      return Math.round(clamp(val, 0, 99));
+      return Math.round(clamp(val, 0, 97));
     }
   }
-  return 99;
+  return 97;
 }
 
 function classifyBrightness(transmittance550: number): BrightnessClass {
@@ -817,21 +818,22 @@ interface CandidateVoxel {
 }
 
 /**
- * Weber-Fechner logarithmic twilight brightness perception (0..1.05):
- * Maps physical twilight red/green cloud radiance across the 2-decade dynamic range
- * from invisible threshold (~0.0012) to blazing bright twilight glow (~0.14).
+ * Weber-Fechner power-shaped twilight brightness perception (0..1.05):
+ * Maps physical twilight red/green cloud radiance from faint threshold (~0.0022)
+ * to blazing bright twilight glow (~0.14), keeping dim/smoldering light (~0.01) around 0.25–0.32.
  */
 function twilightEnergyToPerceptual(energy: number): number {
-  const threshold = 0.0012;
+  const threshold = 0.0022;
   const satRef = 0.14;
   if (energy <= threshold) {
     return 0;
   }
-  return clamp(
+  const rawLog = clamp(
     Math.log10(energy / threshold) / Math.log10(satRef / threshold),
     0,
     1.05,
   );
+  return clamp(rawLog ** 1.35, 0, 1.05);
 }
 
 /**
@@ -858,6 +860,44 @@ export function traceSunsetGlow(
   const mieRatioR = (LAMBDA_G / LAMBDA_R) ** angstromAlpha;
   const mieRatioG = 1.0;
   const mieRatioB = (LAMBDA_G / LAMBDA_B) ** angstromAlpha;
+
+  // Locate observer column for local solar position, low-cloud occlusion, and precipitation
+  let obsCol = columns[0];
+  let minAbsDist = Math.abs(columns[0].distanceKm);
+  for (let i = 1; i < columns.length; i++) {
+    if (Math.abs(columns[i].distanceKm) < minAbsDist) {
+      minAbsDist = Math.abs(columns[i].distanceKm);
+      obsCol = columns[i];
+    }
+  }
+
+  // Physical lower-cloud sky-dome occlusion when a low cloud deck sits beneath a glowing mid/high canvas
+  const lowOcclusionFactor =
+    cloudSummary.cloudBaseKm >= 2.2 && cloudSummary.lowCloudPct > 20
+      ? clamp(
+          1 - 0.88 * ((cloudSummary.lowCloudPct - 20) / 80) ** 1.35,
+          0.12,
+          1.0,
+        )
+      : 1.0;
+
+  const obsLowCloudPct = clamp(
+    Number.isFinite(obsCol.cloudLow) ? obsCol.cloudLow : 0,
+    0,
+    100,
+  );
+  const obsLowDeckTrans =
+    obsLowCloudPct > 30
+      ? clamp(
+          1 - 0.88 * ((obsLowCloudPct - 20) / 80) ** 1.35,
+          0.12,
+          1.0,
+        )
+      : 1.0;
+
+  // SunsetBot Ch. 2.2: active rain / virga shreds stratiform sunset glow
+  const obsPrecipMm = Number.isFinite(obsCol.precipMm) ? obsCol.precipMm : 0;
+  const precipFactor = Math.exp(-0.55 * Math.max(0, obsPrecipMm - 0.1));
 
   // Build visible candidate cloud voxels in [-60, +160] km above observer's 5° horizon line
   const targetStepKm = 10;
@@ -937,6 +977,17 @@ export function traceSunsetGlow(
         tauViewCloud += -Math.log(Math.max(0.08, 1 - deckOcc));
       }
 
+      // Enforce overhead low-cloud sky-dome occlusion on mid/high voxels so timeline luminance
+      // stays physically consistent even when discrete pressure levels under-sample thin stratus
+      if (hTarget >= 2.5 && obsLowCloudPct > 30) {
+        const effectiveLowTrans = Math.min(lowOcclusionFactor, obsLowDeckTrans);
+        const lowDeckTau =
+          1.45 *
+          -Math.log(Math.max(0.08, effectiveLowTrans)) *
+          Math.min(2.2, airmassView);
+        tauViewCloud = Math.max(tauViewCloud, lowDeckTau);
+      }
+
       colVoxels.push({
         lTarget,
         hTarget,
@@ -950,16 +1001,6 @@ export function traceSunsetGlow(
     }
 
     voxelsByColumn.push(colVoxels);
-  }
-
-  // Locate observer coordinates for exact solar elevation at each twilight minute
-  let obsCol = columns[0];
-  let minAbsDist = Math.abs(columns[0].distanceKm);
-  for (let i = 1; i < columns.length; i++) {
-    if (Math.abs(columns[i].distanceKm) < minAbsDist) {
-      minAbsDist = Math.abs(columns[i].distanceKm);
-      obsCol = columns[i];
-    }
   }
 
   const timeline: GlowTimelinePoint[] = [];
@@ -1227,37 +1268,42 @@ export function traceSunsetGlow(
     }
   }
 
-  // Cloud canvas optimality factor (too little cloud = clear sky; solid low stratus = poor)
+  // Cloud canvas optimality factor (sparse clouds = partial canvas; full mid/high As/Cs = optimal; solid low stratus = poor)
   const localCov = cloudSummary.localCloudCoverPct;
   let canvasFactor: number;
   if (localCov < 5) {
     canvasFactor = 0;
   } else if (localCov < 15) {
-    canvasFactor = ((localCov - 5) / 10) * 0.35;
+    canvasFactor = ((localCov - 5) / 10) * 0.28;
   } else if (localCov < 40) {
-    canvasFactor = 0.35 + ((localCov - 15) / 25) * 0.5;
-  } else if (localCov <= 90) {
-    const distFromOpt = Math.abs(localCov - 72) / 35;
-    canvasFactor = 0.85 + 0.2 * Math.max(0, 1 - distFromOpt);
+    canvasFactor = 0.28 + ((localCov - 15) / 25) * 0.34;
+  } else if (localCov < 75) {
+    canvasFactor = 0.62 + ((localCov - 40) / 35) * 0.42;
+  } else if (localCov <= 92) {
+    canvasFactor =
+      cloudSummary.cloudBaseKm >= 2.5
+        ? 1.04 + 0.06 * Math.sin(((localCov - 75) / 17) * Math.PI)
+        : 0.7;
   } else {
-    canvasFactor = cloudSummary.cloudBaseKm >= 2.5 ? 0.95 : 0.45;
+    canvasFactor = cloudSummary.cloudBaseKm >= 2.5 ? 0.98 : 0.42;
   }
 
-  // Cloud-base altitude bonus per SunsetBot Ch. 1.2 / 2.1 (mid/high As/Cs/Ac/Ci score highest)
+  // Cloud-base altitude bonus per SunsetBot Ch. 1.2 / 2.1 (mid/high As/Cs score highest;
+  // ultra-high wispy Ci tapers gently to reflect lower cloud optical reflectance)
   const hCb = cloudSummary.cloudBaseKm;
   let altitudeFactor: number;
   if (hCb <= 0.1) {
     altitudeFactor = 0;
   } else if (hCb < 1.5) {
-    altitudeFactor = 0.35 + (hCb / 1.5) * 0.2;
+    altitudeFactor = 0.32 + (hCb / 1.5) * 0.2;
   } else if (hCb < 3.0) {
-    altitudeFactor = 0.55 + ((hCb - 1.5) / 1.5) * 0.27;
-  } else if (hCb < 5.5) {
-    altitudeFactor = 0.82 + ((hCb - 3.0) / 2.5) * 0.23;
-  } else if (hCb <= 10.5) {
-    altitudeFactor = 1.05 + 0.13 * Math.sin(((hCb - 5.5) / 5.0) * Math.PI);
+    altitudeFactor = 0.52 + ((hCb - 1.5) / 1.5) * 0.32;
+  } else if (hCb < 5.0) {
+    altitudeFactor = 0.84 + ((hCb - 3.0) / 2.0) * 0.25;
+  } else if (hCb <= 6.0) {
+    altitudeFactor = 1.09;
   } else {
-    altitudeFactor = clamp(1.08 - (hCb - 10.5) * 0.03, 0.88, 1.08);
+    altitudeFactor = clamp(1.09 - (hCb - 6.0) * 0.045, 0.9, 1.09);
   }
 
   const computeVividness = (signals: number[]): number => {
@@ -1284,12 +1330,14 @@ export function traceSunsetGlow(
       }
     }
 
-    const durationBoost = 0.8 + 0.26 * clamp(activeMinutes / 13, 0, 1.25);
+    const durationBoost = 0.86 + 0.18 * clamp(activeMinutes / 16, 0, 1.2);
     const rawScore =
-      (0.54 * (peakSignal / 0.55) + 0.46 * (integrated / 4.8)) *
+      (0.72 * (peakSignal / 0.4) + 0.28 * (integrated / 6.6)) *
       altitudeFactor *
       canvasFactor *
-      durationBoost;
+      durationBoost *
+      lowOcclusionFactor *
+      precipFactor;
 
     return round3(clamp(rawScore, 0, 2.5));
   };
