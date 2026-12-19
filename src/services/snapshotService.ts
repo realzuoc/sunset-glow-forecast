@@ -442,7 +442,14 @@ export async function fetchSnapshotManifest(
 
   const task = (async (): Promise<SnapshotManifest | null> => {
     const raw = await fetchJsonSoft<unknown>('./data/manifest.json');
-    const data = isValidManifest(raw) ? raw : null;
+    const data = isValidManifest(raw)
+      ? {
+          ...raw,
+          cities: raw.cities.filter((city) =>
+            getPreloadedCityBySlug(city.slug),
+          ),
+        }
+      : null;
     manifestCache = { savedAtMs: Date.now(), data };
     return data;
   })();

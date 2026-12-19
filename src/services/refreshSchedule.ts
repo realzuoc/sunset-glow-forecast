@@ -12,17 +12,17 @@ export interface RefreshSlotSpec {
 }
 
 /**
- * Five daily JST (UTC+9) fixed forecast refresh slots timed around Japanese
- * NWP cycles and sunrise/sunset photography windows.
+ * Five daily JST (UTC+9) fixed forecast refresh slots, starting at midnight
+ * so the daily forecast rolls over with the local calendar day.
  */
 export const REFRESH_SLOTS_JST: readonly RefreshSlotSpec[] = [
   {
-    id: 'late_night',
-    jstHour: 1,
+    id: 'midnight',
+    jstHour: 0,
     jstMinute: 0,
-    jstTimeStr: '01:00 JST',
-    labelEn: 'Late Night (01:00 JST)',
-    labelZh: '深夜刷新 (01:00 JST)',
+    jstTimeStr: '00:00 JST',
+    labelEn: 'Midnight (00:00 JST)',
+    labelZh: '午夜刷新 (00:00 JST)',
   },
   {
     id: 'before_sunrise',
@@ -100,8 +100,6 @@ function slotToUtcMs(
 
 /**
  * Returns the active (most recently elapsed) JST refresh slot for `nowMs`.
- * Between 00:00 JST and 00:59 JST, the active slot is the previous day's
- * `before_sunset` (15:30 JST) window.
  */
 export function getActiveRefreshSlot(nowMs = Date.now()): RefreshSlotSpec {
   const { year, month, day } = toJstCalendarParts(nowMs);
@@ -118,8 +116,6 @@ export function getActiveRefreshSlot(nowMs = Date.now()): RefreshSlotSpec {
 
 /**
  * Returns the UTC epoch timestamp (ms) at which the active slot began.
- * Between 00:00 JST and 00:59 JST this is the previous JST day's
- * `before_sunset` (15:30 JST) slot.
  */
 export function getActiveSlotStartMs(nowMs = Date.now()): number {
   const { year, month, day } = toJstCalendarParts(nowMs);
@@ -150,26 +146,15 @@ export function getNextRefreshTimestampMs(nowMs = Date.now()): number {
     }
   }
 
-  // All of today's JST slots have passed; next refresh is tomorrow's first slot (01:00 JST).
+  // All of today's JST slots have passed; next refresh is tomorrow at 00:00 JST.
   return slotToUtcMs(year, month, day + 1, REFRESH_SLOTS_JST[0]);
 }
 
 /**
- * Returns a deterministic slot-aligned epoch key such as `"2026-12-19:before_sunset"`
+ * Returns a deterministic slot-aligned epoch key such as `"2026-12-19:midnight"`
  * used to align client live-forecast caching with the 5x daily JST refresh cadence.
- * Between 00:00 JST and 00:59 JST, uses the previous JST date's `before_sunset` key
- * so caches do not prematurely bust at midnight before the 01:00 JST slot.
  */
 export function getSlotEpochKey(nowMs = Date.now()): string {
-  const { year, month, day } = toJstCalendarParts(nowMs);
-  const firstSlotMs = slotToUtcMs(year, month, day, REFRESH_SLOTS_JST[0]);
-
-  if (nowMs < firstSlotMs) {
-    const prevDateISO = formatJstDateISO(nowMs - 86_400_000);
-    const lastSlot = REFRESH_SLOTS_JST[REFRESH_SLOTS_JST.length - 1];
-    return `${prevDateISO}:${lastSlot.id}`;
-  }
-
   const slot = getActiveRefreshSlot(nowMs);
   const todayISO = formatJstDateISO(nowMs);
   return `${todayISO}:${slot.id}`;

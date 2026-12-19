@@ -521,9 +521,16 @@ async function main(): Promise<void> {
 
   const existingManifest = await readExistingManifest(manifestPath);
   const manifestCityBySlug = new Map<string, SnapshotManifestCity>();
+  const preloadedCitySlugs = new Set(
+    PRELOADED_CITIES.map((city) => city.slug).filter(
+      (slug): slug is string => Boolean(slug),
+    ),
+  );
   if (existingManifest) {
     for (const existing of existingManifest.cities) {
-      manifestCityBySlug.set(existing.slug, existing);
+      if (preloadedCitySlugs.has(existing.slug)) {
+        manifestCityBySlug.set(existing.slug, existing);
+      }
     }
   }
 

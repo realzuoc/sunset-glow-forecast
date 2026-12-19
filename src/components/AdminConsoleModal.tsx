@@ -87,7 +87,7 @@ interface JstScheduleWindow {
 }
 
 const JST_SCHEDULE_WINDOWS: readonly JstScheduleWindow[] = [
-  { slotId: 'late_night', timeJst: '01:00', hour: 1, minute: 0, labelEn: 'Late Night', labelZh: '深夜档' },
+  { slotId: 'midnight', timeJst: '00:00', hour: 0, minute: 0, labelEn: 'Midnight', labelZh: '午夜档' },
   { slotId: 'before_sunrise', timeJst: '04:30', hour: 4, minute: 30, labelEn: 'Pre-Sunrise', labelZh: '日出前' },
   { slotId: 'morning', timeJst: '09:00', hour: 9, minute: 0, labelEn: 'Morning', labelZh: '上午档' },
   { slotId: 'afternoon', timeJst: '13:30', hour: 13, minute: 30, labelEn: 'Afternoon', labelZh: '午后档' },

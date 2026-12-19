@@ -6,9 +6,9 @@ name: Update Preloaded Forecasts (5x Daily JST)
 # the live data already covers the active slot.
 on:
   schedule:
-    # 01:00 JST slot (Late Night): primary 01:11 JST, backup 01:41 JST
-    - cron: '11 16 * * *'
-    - cron: '41 16 * * *'
+    # 00:00 JST slot (Midnight): primary 00:11 JST, backup 00:41 JST
+    - cron: '11 15 * * *'
+    - cron: '41 15 * * *'
     # 04:30 JST slot (Before Sunrise): primary 04:37 JST, backup 05:07 JST
     - cron: '37 19 * * *'
     - cron: '7 20 * * *'

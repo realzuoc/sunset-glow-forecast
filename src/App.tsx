@@ -936,8 +936,8 @@ export default function App() {
           <div>
             <strong>RosySky · 霞光观测台</strong> —{' '}
             {locale === 'zh'
-              ? '日本主要城市每日 5 次定时预载刷新（01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST）· 全球任意城市按需实时与区域参考回退'
-              : 'Scheduled 5×/day preloaded forecasts for Japan major cities (01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST) · On-demand live & regional proxy fallback worldwide'}
+              ? '日本与中国主要城市每日 5 次定时预载刷新（00:00 / 04:30 / 09:00 / 13:30 / 15:30 JST）· 全球任意城市按需实时与区域参考回退'
+              : 'Scheduled 5×/day preloaded forecasts for major cities in Japan and China (00:00 / 04:30 / 09:00 / 13:30 / 15:30 JST) · On-demand live & regional proxy fallback worldwide'}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center' }}>
             <span>

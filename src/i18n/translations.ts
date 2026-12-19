@@ -1419,7 +1419,7 @@ export function formatShortDateLabel(dateISO: string, locale: Locale): string {
 }
 
 const REFRESH_SLOT_LABELS: Record<RefreshSlotId, { en: string; zh: string }> = {
-  late_night: { en: '01:00 JST · Late Night', zh: '01:00 JST · 深夜档' },
+  midnight: { en: '00:00 JST · Midnight', zh: '00:00 JST · 午夜档' },
   before_sunrise: { en: '04:30 JST · Pre-Sunrise', zh: '04:30 JST · 日出前' },
   morning: { en: '09:00 JST · Morning', zh: '09:00 JST · 上午档' },
   afternoon: { en: '13:30 JST · Afternoon', zh: '13:30 JST · 午后档' },

@@ -2,12 +2,11 @@ import { EARTH_RADIUS_KM } from '../engine/types.ts';
 import type { LocationPoint } from '../engine/types.ts';
 
 /**
- * Curated preloaded catalog: 24 major Japanese cities & iconic photography spots
- * plus 4 international showcase cities. All entries have scheduled 5x daily JST
- * precomputed snapshots served with zero live Open-Meteo API calls.
+ * Curated preloaded catalog of 10 major Japanese cities and 5 major Chinese
+ * cities. All entries have scheduled 5x daily JST precomputed snapshots.
  */
-export const PRELOADED_CITIES: LocationPoint[] = [
-  // ── Japan (24) ──────────────────────────────────────────────────────────────
+const CITY_CATALOG: LocationPoint[] = [
+  // ── Japan ───────────────────────────────────────────────────────────────────
   {
     slug: 'tokyo',
     name: 'Tokyo',
@@ -679,7 +678,89 @@ export const PRELOADED_CITIES: LocationPoint[] = [
     timezone: 'Atlantic/Reykjavik',
     isPreloaded: true,
   },
+  {
+    slug: 'beijing',
+    name: 'Beijing',
+    nameZh: '北京',
+    nameJa: '北京',
+    region: 'North China',
+    admin: 'Beijing',
+    country: 'China',
+    aliases: ['beijing', '北京', 'peking', 'pek'],
+    lat: 39.9042,
+    lon: 116.4074,
+    elevationM: 43,
+    timezone: 'Asia/Shanghai',
+    isPreloaded: true,
+  },
+  {
+    slug: 'nanchang',
+    name: 'Nanchang',
+    nameZh: '南昌',
+    nameJa: '南昌',
+    region: 'East China',
+    admin: 'Jiangxi',
+    country: 'China',
+    aliases: ['nanchang', '南昌', 'jiangxi', '江西'],
+    lat: 28.6829,
+    lon: 115.8582,
+    elevationM: 37,
+    timezone: 'Asia/Shanghai',
+    isPreloaded: true,
+  },
+  {
+    slug: 'guangzhou',
+    name: 'Guangzhou',
+    nameZh: '广州',
+    nameJa: '広州',
+    region: 'South China',
+    admin: 'Guangdong',
+    country: 'China',
+    aliases: ['guangzhou', '广州', '廣州', 'canton', 'guangdong', '广东'],
+    lat: 23.1291,
+    lon: 113.2644,
+    elevationM: 21,
+    timezone: 'Asia/Shanghai',
+    isPreloaded: true,
+  },
+  {
+    slug: 'shenzhen',
+    name: 'Shenzhen',
+    nameZh: '深圳',
+    nameJa: '深圳',
+    region: 'South China',
+    admin: 'Guangdong',
+    country: 'China',
+    aliases: ['shenzhen', '深圳', '深セン', 'guangdong', '广东'],
+    lat: 22.5431,
+    lon: 114.0579,
+    elevationM: 30,
+    timezone: 'Asia/Shanghai',
+    isPreloaded: true,
+  },
 ];
+
+const PRELOADED_CITY_SLUGS = new Set([
+  'tokyo',
+  'kawaguchiko',
+  'kamakura',
+  'yokohama',
+  'nagoya',
+  'sendai',
+  'sapporo',
+  'osaka',
+  'hiroshima',
+  'fukuoka',
+  'shanghai',
+  'beijing',
+  'nanchang',
+  'guangzhou',
+  'shenzhen',
+]);
+
+export const PRELOADED_CITIES: LocationPoint[] = CITY_CATALOG.filter(
+  (city) => city.slug && PRELOADED_CITY_SLUGS.has(city.slug),
+);
 
 const PRELOADED_BY_SLUG = new Map<string, LocationPoint>(
   PRELOADED_CITIES.filter((c): c is LocationPoint & { slug: string } =>

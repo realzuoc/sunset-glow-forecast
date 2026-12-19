@@ -745,7 +745,7 @@ describe('resilient custom-city forecasting, degradation, caching, geocoding & p
       generatedAtMs: Date.now(),
       slotId: 'afternoon',
       nextScheduledUpdateMs: Date.now() + 3_600_000,
-      scheduleJst: ['01:00 JST', '04:30 JST', '09:00 JST', '13:30 JST', '15:30 JST'],
+      scheduleJst: ['00:00 JST', '04:30 JST', '09:00 JST', '13:30 JST', '15:30 JST'],
       cities: [
         {
           slug: 'tokyo',

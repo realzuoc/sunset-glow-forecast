@@ -302,7 +302,7 @@ export interface ProxyReferenceInfo {
 }
 
 export type RefreshSlotId =
-  | 'late_night'
+  | 'midnight'
   | 'before_sunrise'
   | 'morning'
   | 'afternoon'
