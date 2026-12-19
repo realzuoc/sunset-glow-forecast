@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAtMs": 1797690062302,
+  "generatedAtMs": 1797690062292,
   "slotId": "before_sunset",
   "nextScheduledUpdateMs": 1797696000000,
   "scheduleJst": [
@@ -22,9 +22,41 @@
       "lon": 139.6503,
       "elevationM": 40,
       "timezone": "Asia/Tokyo",
-      "generatedAtMs": 1797687727994,
+      "generatedAtMs": 1797687996395,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 1.058,
+      "todaySunsetVividness": 1.06,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "yokohama",
+      "name": "Yokohama",
+      "nameZh": "横滨",
+      "nameJa": "横浜",
+      "region": "Kanto",
+      "country": "Japan",
+      "lat": 35.4437,
+      "lon": 139.638,
+      "elevationM": 12,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688003028,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 1.03,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "kamakura",
+      "name": "Kamakura · Enoshima",
+      "nameZh": "镰仓 · 江之岛",
+      "nameJa": "鎌倉・江ノ島",
+      "region": "Kanto",
+      "country": "Japan",
+      "lat": 35.3,
+      "lon": 139.48,
+      "elevationM": 8,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688009741,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 1.11,
       "tomorrowSunsetVividness": 0
     },
     {
@@ -40,7 +72,23 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689198561,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.632,
+      "todaySunsetVividness": 0.63,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "hakone",
+      "name": "Hakone",
+      "nameZh": "箱根",
+      "nameJa": "箱根",
+      "region": "Kanto",
+      "country": "Japan",
+      "lat": 35.2324,
+      "lon": 139.1069,
+      "elevationM": 725,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688129993,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.13,
       "tomorrowSunsetVividness": 0
     },
     {
@@ -54,10 +102,186 @@
       "lon": 135.5023,
       "elevationM": 12,
       "timezone": "Asia/Tokyo",
-      "generatedAtMs": 1797687820597,
+      "generatedAtMs": 1797688136652,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.018,
-      "tomorrowSunsetVividness": 0.013
+      "todaySunsetVividness": 0.02,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "kyoto",
+      "name": "Kyoto",
+      "nameZh": "京都",
+      "nameJa": "京都",
+      "region": "Kansai",
+      "country": "Japan",
+      "lat": 35.0116,
+      "lon": 135.7681,
+      "elevationM": 50,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688143140,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.33,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "kobe",
+      "name": "Kobe",
+      "nameZh": "神户",
+      "nameJa": "神戸",
+      "region": "Kansai",
+      "country": "Japan",
+      "lat": 34.6901,
+      "lon": 135.1955,
+      "elevationM": 15,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688211809,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "nara",
+      "name": "Nara",
+      "nameZh": "奈良",
+      "nameJa": "奈良",
+      "region": "Kansai",
+      "country": "Japan",
+      "lat": 34.6851,
+      "lon": 135.8048,
+      "elevationM": 85,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688263413,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.26,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "nagoya",
+      "name": "Nagoya",
+      "nameZh": "名古屋",
+      "nameJa": "名古屋",
+      "region": "Chubu",
+      "country": "Japan",
+      "lat": 35.1815,
+      "lon": 136.9066,
+      "elevationM": 15,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688269996,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.09,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "shizuoka",
+      "name": "Shizuoka",
+      "nameZh": "静冈",
+      "nameJa": "静岡",
+      "region": "Chubu",
+      "country": "Japan",
+      "lat": 34.9756,
+      "lon": 138.3828,
+      "elevationM": 20,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688276514,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.03,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "sapporo",
+      "name": "Sapporo",
+      "nameZh": "札幌",
+      "nameJa": "札幌",
+      "region": "Hokkaido",
+      "country": "Japan",
+      "lat": 43.0618,
+      "lon": 141.3545,
+      "elevationM": 26,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688306116,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.03,
+      "tomorrowSunsetVividness": 0.18
+    },
+    {
+      "slug": "hakodate",
+      "name": "Hakodate",
+      "nameZh": "函馆",
+      "nameJa": "函館",
+      "region": "Hokkaido",
+      "country": "Japan",
+      "lat": 41.7687,
+      "lon": 140.7288,
+      "elevationM": 10,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688312984,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0,
+      "tomorrowSunsetVividness": 0.02
+    },
+    {
+      "slug": "sendai",
+      "name": "Sendai",
+      "nameZh": "仙台",
+      "nameJa": "仙台",
+      "region": "Tohoku",
+      "country": "Japan",
+      "lat": 38.2682,
+      "lon": 140.8694,
+      "elevationM": 45,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688319811,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.05,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "kanazawa",
+      "name": "Kanazawa",
+      "nameZh": "金泽",
+      "nameJa": "金沢",
+      "region": "Hokuriku",
+      "country": "Japan",
+      "lat": 36.5613,
+      "lon": 136.6562,
+      "elevationM": 30,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688388364,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "nagano",
+      "name": "Nagano",
+      "nameZh": "长野",
+      "nameJa": "長野",
+      "region": "Chubu",
+      "country": "Japan",
+      "lat": 36.6485,
+      "lon": 138.1942,
+      "elevationM": 370,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688405833,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0.09,
+      "tomorrowSunsetVividness": 0
+    },
+    {
+      "slug": "niigata",
+      "name": "Niigata",
+      "nameZh": "新泻",
+      "nameJa": "新潟",
+      "region": "Hokuriku",
+      "country": "Japan",
+      "lat": 37.9162,
+      "lon": 139.0364,
+      "elevationM": 5,
+      "timezone": "Asia/Tokyo",
+      "generatedAtMs": 1797688447210,
+      "slotId": "before_sunset",
+      "todaySunsetVividness": 0,
+      "tomorrowSunsetVividness": 0
     },
     {
       "slug": "hiroshima",
@@ -72,8 +296,8 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689207852,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 1.565,
-      "tomorrowSunsetVividness": 0.042
+      "todaySunsetVividness": 1.56,
+      "tomorrowSunsetVividness": 0.04
     },
     {
       "slug": "fukuoka",
@@ -104,8 +328,8 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689227201,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.466,
-      "tomorrowSunsetVividness": 0.354
+      "todaySunsetVividness": 0.47,
+      "tomorrowSunsetVividness": 0.35
     },
     {
       "slug": "kumamoto",
@@ -120,8 +344,8 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689236284,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.182,
-      "tomorrowSunsetVividness": 0.113
+      "todaySunsetVividness": 0.18,
+      "tomorrowSunsetVividness": 0.11
     },
     {
       "slug": "kagoshima",
@@ -136,8 +360,8 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689372906,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.122,
-      "tomorrowSunsetVividness": 1.503
+      "todaySunsetVividness": 0.12,
+      "tomorrowSunsetVividness": 1.5
     },
     {
       "slug": "takamatsu",
@@ -152,7 +376,7 @@
       "timezone": "Asia/Tokyo",
       "generatedAtMs": 1797689381823,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 1.161,
+      "todaySunsetVividness": 1.16,
       "tomorrowSunsetVividness": 0
     },
     {
@@ -185,7 +409,7 @@
       "generatedAtMs": 1797689400798,
       "slotId": "before_sunset",
       "todaySunsetVividness": 0,
-      "tomorrowSunsetVividness": 1.103
+      "tomorrowSunsetVividness": 1.1
     },
     {
       "slug": "hong-kong",
@@ -200,8 +424,8 @@
       "timezone": "Asia/Hong_Kong",
       "generatedAtMs": 1797689410612,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 0.004,
-      "tomorrowSunsetVividness": 0.002
+      "todaySunsetVividness": 0,
+      "tomorrowSunsetVividness": 0
     },
     {
       "slug": "san-francisco",
@@ -216,8 +440,8 @@
       "timezone": "America/Los_Angeles",
       "generatedAtMs": 1797690062292,
       "slotId": "before_sunset",
-      "todaySunsetVividness": 1.756,
-      "tomorrowSunsetVividness": 0.003
+      "todaySunsetVividness": 1.76,
+      "tomorrowSunsetVividness": 0
     }
   ]
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import {
   BookOpen,
+  Compass,
   Database,
   Loader2,
   Lock,
@@ -15,9 +16,14 @@ import type {
   ForecastSource,
   Locale,
   LocationPoint,
+  ProxyReferenceInfo,
   WeatherModel,
 } from '../engine/types';
-import { formatLocationDisplayName, getStrings } from '../i18n/translations';
+import {
+  formatLocationDisplayName,
+  formatProxyExplanation,
+  getStrings,
+} from '../i18n/translations';
 
 export interface HeaderBarProps {
   location: LocationPoint;
@@ -28,12 +34,28 @@ export interface HeaderBarProps {
   isAdmin: boolean;
   forecastSource?: ForecastSource;
   snapshotSlotLabel?: string;
+  proxyReference?: ProxyReferenceInfo;
   onSelectLocation: (loc: LocationPoint) => void;
   onChangeModel: (model: WeatherModel) => void;
   onChangeLocale: (locale: Locale) => void;
   onOpenMethodology: () => void;
   onOpenAdmin: () => void;
   onSearchLocations: (query: string, locale: Locale) => Promise<LocationPoint[]>;
+}
+
+function getSourcePillModifier(source: ForecastSource): string {
+  switch (source) {
+    case 'snapshot':
+      return 'is-snapshot';
+    case 'live':
+      return 'is-live';
+    case 'live_lite':
+      return 'is-live-lite';
+    case 'cached_live':
+      return 'is-cached-live';
+    case 'regional_proxy':
+      return 'is-proxy';
+  }
 }
 
 function formatCoords(lat: number, lon: number): string {
@@ -72,6 +94,7 @@ export function HeaderBar({
   isAdmin,
   forecastSource,
   snapshotSlotLabel,
+  proxyReference,
   onSelectLocation,
   onChangeModel,
   onChangeLocale,
@@ -233,23 +256,43 @@ export function HeaderBar({
   const activeDescendantId =
     showDropdown && highlightedIdx >= 0 ? `search-result-option-${highlightedIdx}` : undefined;
 
-  const sourcePillText =
-    forecastSource === 'snapshot'
-      ? snapshotSlotLabel
-        ? `${t.source.snapshotShort} · ${snapshotSlotLabel}`
-        : t.source.snapshotShort
-      : forecastSource === 'live'
-        ? t.source.liveShort
-        : forecastSource === 'cached_live'
-          ? t.source.cachedLiveShort
-          : null;
+  const sourcePillText = (() => {
+    switch (forecastSource) {
+      case 'snapshot':
+        return snapshotSlotLabel
+          ? `${t.source.snapshotShort} · ${snapshotSlotLabel}`
+          : t.source.snapshotShort;
+      case 'live':
+        return t.source.liveShort;
+      case 'live_lite':
+        return t.source.liveLiteShort;
+      case 'cached_live':
+        return t.source.cachedLiveShort;
+      case 'regional_proxy':
+        return proxyReference
+          ? `${t.source.proxyShort} · ~${Math.max(1, Math.round(proxyReference.distanceKm))} km`
+          : t.source.proxyLabel;
+      default:
+        return null;
+    }
+  })();
 
-  const sourceTooltip =
-    forecastSource === 'snapshot'
-      ? t.source.snapshotTooltip
-      : forecastSource === 'cached_live'
-        ? t.source.cachedLiveTooltip
-        : t.source.liveTooltip;
+  const sourceTooltip = (() => {
+    switch (forecastSource) {
+      case 'snapshot':
+        return t.source.snapshotTooltip;
+      case 'cached_live':
+        return t.source.cachedLiveTooltip;
+      case 'live_lite':
+        return t.source.liveLiteTooltip;
+      case 'regional_proxy':
+        return proxyReference
+          ? formatProxyExplanation(proxyReference, locale)
+          : t.source.proxyTooltip;
+      default:
+        return t.source.liveTooltip;
+    }
+  })();
 
   return (
     <header className="obs-header">
@@ -334,6 +377,7 @@ export function HeaderBar({
                     setHighlightedIdx(-1);
                     setDropdownOpen(false);
                   } else {
+                    setIsSearching(true);
                     setDropdownOpen(true);
                   }
                 }}
@@ -408,7 +452,11 @@ export function HeaderBar({
                                 <span className="obs-preloaded-badge">
                                   {t.header.preloadedBadge}
                                 </span>
-                              ) : null}
+                              ) : (
+                                <span className="search-live-badge">
+                                  {t.header.liveSearchBadge}
+                                </span>
+                              )}
                             </span>
                             {secondaryParts.length > 0 ? (
                               <span className="obs-search-option-sub">
@@ -559,11 +607,13 @@ export function HeaderBar({
               {sourcePillText && forecastSource ? (
                 <span
                   id="header-source-pill"
-                  className={`obs-source-pill obs-source-pill--${forecastSource}`}
+                  className={`obs-source-pill obs-source-pill--${forecastSource} source-pill ${getSourcePillModifier(forecastSource)}`}
                   title={sourceTooltip}
                 >
                   {forecastSource === 'snapshot' ? (
                     <Database size={11} aria-hidden="true" />
+                  ) : forecastSource === 'regional_proxy' ? (
+                    <Compass size={11} aria-hidden="true" />
                   ) : (
                     <Radio size={11} aria-hidden="true" />
                   )}

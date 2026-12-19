@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, ShieldAlert } from 'lucide-react';
+import { Compass, RefreshCw, ShieldAlert, Sunrise, Sunset } from 'lucide-react';
 import type {
   EventForecast,
   FullForecastBundle,
@@ -7,26 +7,35 @@ import type {
   LocationPoint,
   PublicAccessPolicy,
   SnapshotManifest,
+  SolarEventGeometry,
   WeatherModel,
   WindyPickerTelemetry,
 } from './engine/types';
 import {
+  formatDayLabel,
   formatLocationDisplayName,
   formatRefreshSlotLabel,
   getStrings,
 } from './i18n/translations';
 import { DEFAULT_WINDY_API_KEY, PRESET_LOCATIONS } from './services/presets';
 import { findNearestPreloadedCity } from './services/japanCities';
-import { fetchSnapshotManifest } from './services/snapshotService';
+import {
+  buildAstronomicalFallbackGeometries,
+  fetchSnapshotManifest,
+  tryLoadRegionalProxyForecast,
+} from './services/snapshotService';
 import {
   checkPublicLiveAccess,
+  clearCustomCitySearches,
+  getCustomCitySearches,
   isAdminSessionActive,
   readPublicAccessPolicy,
+  recordCustomCitySearch,
   recordLiveApiUsage,
   savePublicAccessPolicy,
   setAdminSession,
 } from './services/accessControl';
-import type { RateLimitStatus } from './services/accessControl';
+import type { CustomCitySearchRecord, RateLimitStatus } from './services/accessControl';
 import {
   clearForecastCache,
   fetchFullForecast,
@@ -50,6 +59,13 @@ const STORAGE_KEYS = {
   windyKey: 'rosysky_windy_key_v1',
   location: 'rosysky_location_v2',
 } as const;
+
+interface ReloadState {
+  nonce: number;
+  forceLive: boolean;
+  requestFullModels: boolean;
+  explicitLiveAttempt: boolean;
+}
 
 class RateLimitBlockError extends Error {
   status: RateLimitStatus;
@@ -175,10 +191,9 @@ function makeRequestKey(
   lat: number,
   lon: number,
   model: WeatherModel,
-  nonce: number,
-  forceLive: boolean,
+  reload: ReloadState,
 ): string {
-  return `${lat.toFixed(4)}|${lon.toFixed(4)}|${model}|${nonce}|${forceLive ? '1' : '0'}`;
+  return `${lat.toFixed(4)}|${lon.toFixed(4)}|${model}|${reload.nonce}|${reload.forceLive ? '1' : '0'}|${reload.requestFullModels ? '1' : '0'}`;
 }
 
 export default function App() {
@@ -192,10 +207,15 @@ export default function App() {
     readPublicAccessPolicy,
   );
   const [manifest, setManifest] = useState<SnapshotManifest | null>(null);
+  const [customSearches, setCustomSearches] = useState<CustomCitySearchRecord[]>(
+    getCustomCitySearches,
+  );
 
-  const [reloadState, setReloadState] = useState<{ nonce: number; forceLive: boolean }>({
+  const [reloadState, setReloadState] = useState<ReloadState>({
     nonce: 0,
     forceLive: false,
+    requestFullModels: false,
+    explicitLiveAttempt: false,
   });
 
   const [bundle, setBundle] = useState<FullForecastBundle | null>(null);
@@ -222,8 +242,7 @@ export default function App() {
     location.lat,
     location.lon,
     activeModel,
-    reloadState.nonce,
-    reloadState.forceLive,
+    reloadState,
   );
   const loading = settledKey !== currentRequestKey;
   const errorMessage =
@@ -278,31 +297,48 @@ export default function App() {
     }
   }, [location, activeModel]);
 
-  // Preload-first forecast loader with public rate-limit protection for live custom fallbacks
+  // 4-Tier Progressive Forecast Loader:
+  // 1. Preloaded snapshot (<=18 km) -> 0 API calls
+  // 2. Slot-aligned localStorage cache -> 0 API calls
+  // 3. Lightweight single-model on-demand live fetch (13 coords, auto 5-coord micro-ray 429 retry)
+  //    or full dual-model fetch for Admin / explicit Compare Model click
+  // 4. Automatic Regional Proxy fallback (<=120 km with exact local solar geometry)
+  //    or Astronomical + Live Windy Clouds fallback if >120 km and blocked/offline
   useEffect(() => {
     let cancelled = false;
     const reqKey = makeRequestKey(
       location.lat,
       location.lon,
       activeModel,
-      reloadState.nonce,
-      reloadState.forceLive,
+      reloadState,
     );
+    const useLightweightLive = !isAdmin && !reloadState.requestFullModels;
 
-    void fetchFullForecast(location, activeModel, true, {
-      forceLive: reloadState.forceLive,
-      beforeLiveFetch: () => {
-        const status = checkPublicLiveAccess(isAdmin, accessPolicy);
-        if (!status.allowed) {
-          throw new RateLimitBlockError(status);
-        }
-      },
-      onLiveFetchComplete: () => {
-        recordLiveApiUsage();
-      },
-    })
-      .then((result) => {
+    const loadForecast = async () => {
+      try {
+        const result = await fetchFullForecast(
+          location,
+          activeModel,
+          !useLightweightLive,
+          {
+            forceLive: reloadState.forceLive,
+            lightweight: useLightweightLive,
+            beforeLiveFetch: () => {
+              const status = checkPublicLiveAccess(isAdmin, accessPolicy);
+              if (!status.allowed) {
+                throw new RateLimitBlockError(status);
+              }
+            },
+            onLiveFetchComplete: () => {
+              recordLiveApiUsage();
+            },
+          },
+        );
         if (cancelled) return;
+        if (result.source && result.source !== 'snapshot') {
+          recordCustomCitySearch(location, result.source);
+          setCustomSearches(getCustomCitySearches());
+        }
         setBundle(result);
         setErrorState(null);
         setRateLimitBlock(null);
@@ -311,9 +347,55 @@ export default function App() {
           const matching = result.events.find((ev) => ev.id === prevId);
           return matching ? matching.id : pickDefaultEventId(result.events);
         });
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         if (cancelled) return;
+
+        // If the user explicitly clicked "Compare with ECMWF/GFS" on an already-loaded live
+        // forecast and hit the cooldown/quota, keep their live forecast intact and show the notice.
+        if (
+          err instanceof RateLimitBlockError &&
+          reloadState.requestFullModels &&
+          !reloadState.forceLive
+        ) {
+          setRateLimitBlock({ key: reqKey, status: err.status });
+          setErrorState(null);
+          setSettledKey(reqKey);
+          return;
+        }
+
+        // Tier 4a: Attempt seamless Regional Proxy fallback (<=120 km) so nearby custom cities
+        // still get a full interactive forecast with exact local solar times & azimuths.
+        const proxyBundle = await tryLoadRegionalProxyForecast(
+          location,
+          activeModel,
+          120,
+        ).catch(() => null);
+        if (cancelled) return;
+
+        if (proxyBundle) {
+          recordCustomCitySearch(location, 'regional_proxy');
+          setCustomSearches(getCustomCitySearches());
+          setBundle(proxyBundle);
+          setSelectedEventId((prevId) => {
+            const matching = proxyBundle.events.find((ev) => ev.id === prevId);
+            return matching ? matching.id : pickDefaultEventId(proxyBundle.events);
+          });
+
+          // If the user explicitly clicked "Fetch Exact Live Data" / "Compare Model" while
+          // rate-limited, surface the non-blocking cooldown notice above the working proxy view.
+          if (err instanceof RateLimitBlockError && reloadState.explicitLiveAttempt) {
+            setRateLimitBlock({ key: reqKey, status: err.status });
+            setErrorState(null);
+          } else {
+            setRateLimitBlock(null);
+            setErrorState(null);
+          }
+          setSettledKey(reqKey);
+          return;
+        }
+
+        // Tier 4b: >120 km away and blocked or offline — show rate-limit/error notice alongside
+        // exact Astronomical sunrise/sunset timings and live Windy Clouds map.
         if (err instanceof RateLimitBlockError) {
           setRateLimitBlock({ key: reqKey, status: err.status });
           setErrorState(null);
@@ -327,30 +409,47 @@ export default function App() {
         setErrorState({ key: reqKey, message: msg });
         setRateLimitBlock(null);
         setSettledKey(reqKey);
-      });
+      }
+    };
+
+    void loadForecast();
 
     return () => {
       cancelled = true;
     };
   }, [location, activeModel, reloadState, isAdmin, accessPolicy]);
 
+  const bundleMatchesLocation = useMemo(() => {
+    if (!bundle) return false;
+    return (
+      Math.abs(bundle.location.lat - location.lat) < 0.25 &&
+      Math.abs(bundle.location.lon - location.lon) < 0.25
+    );
+  }, [bundle, location]);
+
+  const activeBundle = bundleMatchesLocation ? bundle : null;
+
   const displayLocation: LocationPoint = useMemo(() => {
-    if (
-      bundle &&
-      Math.abs(bundle.location.lat - location.lat) < 0.18 &&
-      Math.abs(bundle.location.lon - location.lon) < 0.18
-    ) {
+    if (activeBundle) {
       return {
         ...location,
-        elevationM: bundle.location.elevationM ?? location.elevationM,
-        timezone: bundle.timezone ?? location.timezone,
+        elevationM: activeBundle.location.elevationM ?? location.elevationM,
+        timezone: activeBundle.timezone ?? location.timezone,
       };
     }
     return location;
-  }, [bundle, location]);
+  }, [activeBundle, location]);
 
-  const events = useMemo(() => bundle?.events ?? [], [bundle]);
-  const alternateEvents = bundle?.alternateModelEvents;
+  const events = useMemo(() => activeBundle?.events ?? [], [activeBundle]);
+  const alternateEvents = activeBundle?.alternateModelEvents;
+
+  const showAstroFallback =
+    !loading && !activeBundle && (activeRateLimit !== null || errorMessage !== null);
+
+  const astroFallbackGeometries: SolarEventGeometry[] = useMemo(() => {
+    if (!showAstroFallback) return [];
+    return buildAstronomicalFallbackGeometries(location);
+  }, [showAstroFallback, location]);
 
   const activeEvent: EventForecast | null = useMemo(() => {
     if (events.length === 0) return null;
@@ -371,7 +470,7 @@ export default function App() {
   }, [activeEvent, alternateEvents]);
 
   const activeEventKey = activeEvent
-    ? `${activeEvent.id}|${activeEvent.model}|${bundle?.generatedAtMs ?? 0}`
+    ? `${activeEvent.id}|${activeEvent.model}|${activeBundle?.generatedAtMs ?? 0}`
     : '';
 
   const selectedTwilightMin =
@@ -398,14 +497,24 @@ export default function App() {
   const handleSelectLocation = useCallback((loc: LocationPoint) => {
     setPickerTelemetry(null);
     setIsPlaying(false);
-    setReloadState((prev) => ({ nonce: prev.nonce, forceLive: false }));
+    setReloadState((prev) => ({
+      nonce: prev.nonce,
+      forceLive: false,
+      requestFullModels: false,
+      explicitLiveAttempt: false,
+    }));
     setLocation(enrichWithCatalogMatch(loc));
   }, []);
 
   const handleMapClickLocation = useCallback((lat: number, lon: number) => {
     setPickerTelemetry(null);
     setIsPlaying(false);
-    setReloadState((prev) => ({ nonce: prev.nonce, forceLive: false }));
+    setReloadState((prev) => ({
+      nonce: prev.nonce,
+      forceLive: false,
+      requestFullModels: false,
+      explicitLiveAttempt: false,
+    }));
     const near = findNearestPreloadedCity(lat, lon, 18);
     if (near) {
       setLocation(near);
@@ -452,13 +561,67 @@ export default function App() {
 
   const handleForceLiveRefresh = useCallback(() => {
     clearForecastCache();
-    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: true }));
+    setReloadState((prev) => ({
+      nonce: prev.nonce + 1,
+      forceLive: true,
+      requestFullModels: true,
+      explicitLiveAttempt: true,
+    }));
+  }, []);
+
+  const handleRequestExactLive = useCallback(() => {
+    setReloadState((prev) => ({
+      nonce: prev.nonce + 1,
+      forceLive: true,
+      requestFullModels: isAdmin,
+      explicitLiveAttempt: true,
+    }));
+  }, [isAdmin]);
+
+  const handleLoadCompanionModel = useCallback(() => {
+    setReloadState((prev) => ({
+      nonce: prev.nonce + 1,
+      forceLive: false,
+      requestFullModels: true,
+      explicitLiveAttempt: true,
+    }));
   }, []);
 
   const handleClearAllCaches = useCallback(() => {
     clearForecastCache();
     void fetchSnapshotManifest(true).then((m) => setManifest(m));
-    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: false }));
+    setReloadState((prev) => ({
+      nonce: prev.nonce + 1,
+      forceLive: false,
+      requestFullModels: false,
+      explicitLiveAttempt: false,
+    }));
+  }, []);
+
+  const handleSelectCustomCity = useCallback((record: CustomCitySearchRecord) => {
+    setPickerTelemetry(null);
+    setIsPlaying(false);
+    setReloadState((prev) => ({
+      nonce: prev.nonce,
+      forceLive: false,
+      requestFullModels: false,
+      explicitLiveAttempt: false,
+    }));
+    setLocation(
+      enrichWithCatalogMatch({
+        name: record.name,
+        nameZh: record.nameZh,
+        country: record.country,
+        lat: record.lat,
+        lon: record.lon,
+      }),
+    );
+    setAdminOpen(false);
+  }, []);
+
+  const handleClearCustomSearches = useCallback(() => {
+    clearCustomCitySearches();
+    setCustomSearches([]);
   }, []);
 
   const handleTogglePlay = useCallback(() => {
@@ -475,19 +638,24 @@ export default function App() {
   );
 
   const handleRetry = useCallback(() => {
-    setReloadState((prev) => ({ nonce: prev.nonce + 1, forceLive: prev.forceLive }));
+    setReloadState((prev) => ({
+      nonce: prev.nonce + 1,
+      forceLive: prev.forceLive,
+      requestFullModels: prev.requestFullModels,
+      explicitLiveAttempt: true,
+    }));
   }, []);
 
   const snapshotSlotLabel = useMemo(() => {
-    const slotId = bundle?.snapshotSlotId ?? manifest?.slotId;
+    const slotId = activeBundle?.snapshotSlotId ?? manifest?.slotId;
     if (!slotId) return undefined;
     return formatRefreshSlotLabel(slotId, locale);
-  }, [bundle?.snapshotSlotId, manifest?.slotId, locale]);
+  }, [activeBundle?.snapshotSlotId, manifest?.slotId, locale]);
 
   const updatedLabel = useMemo(() => {
-    if (!bundle) return '';
+    if (!activeBundle) return '';
     try {
-      const date = new Date(bundle.generatedAtMs);
+      const date = new Date(activeBundle.generatedAtMs);
       return date.toLocaleTimeString(locale === 'zh' ? 'zh-CN' : 'en-US', {
         hour: '2-digit',
         minute: '2-digit',
@@ -496,7 +664,7 @@ export default function App() {
     } catch {
       return '';
     }
-  }, [bundle, locale]);
+  }, [activeBundle, locale]);
 
   return (
     <div className="app-shell">
@@ -507,7 +675,8 @@ export default function App() {
         loading={loading}
         presets={PRESET_LOCATIONS}
         isAdmin={isAdmin}
-        forecastSource={bundle?.source}
+        forecastSource={activeBundle?.source}
+        proxyReference={activeBundle?.proxyReference}
         snapshotSlotLabel={snapshotSlotLabel}
         onSelectLocation={handleSelectLocation}
         onChangeModel={setActiveModel}
@@ -588,15 +757,90 @@ export default function App() {
             </div>
           )}
 
-          {/* 3-Day / 6-Event Sunrise & Sunset Forecast Strip */}
-          <ForecastStrip
-            events={events}
-            alternateEvents={alternateEvents}
-            selectedEventId={activeEvent?.id ?? selectedEventId}
-            locale={locale}
-            loading={loading && events.length === 0}
-            onSelectEvent={handleSelectEvent}
-          />
+          {/* Astronomical Fallback Strip (>120 km custom city when live API is temporarily limited/offline) */}
+          {showAstroFallback && astroFallbackGeometries.length > 0 ? (
+            <section
+              className="astro-fallback-card"
+              id="astro-fallback-card"
+              aria-label={t.astroFallback.title}
+            >
+              <div className="astro-fallback-head">
+                <div className="astro-fallback-title-group">
+                  <span className="section-eyebrow">{t.astroFallback.eyebrow}</span>
+                  <h2 className="astro-fallback-title">
+                    {formatLocationDisplayName(displayLocation, locale)} · {t.astroFallback.title}
+                  </h2>
+                  <p className="astro-fallback-desc">{t.astroFallback.body}</p>
+                </div>
+                <button
+                  type="button"
+                  id="astro-fallback-retry-btn"
+                  className="dossier-action-btn"
+                  onClick={handleRetry}
+                >
+                  <RefreshCw size={13} />
+                  {t.astroFallback.retryLiveBtn}
+                </button>
+              </div>
+
+              <div className="astro-fallback-grid">
+                {astroFallbackGeometries.map((geo) => (
+                  <article
+                    key={`${geo.dateISO}_${geo.kind}`}
+                    className="astro-fallback-item"
+                  >
+                    <div className="astro-fallback-item-top">
+                      <span>{formatDayLabel(geo.dayIndex, geo.dateISO, locale)}</span>
+                      <span
+                        className={`astro-fallback-item-kind astro-fallback-item-kind--${geo.kind}`}
+                      >
+                        {geo.kind === 'sunrise' ? (
+                          <>
+                            <Sunrise size={12} style={{ verticalAlign: '-1px', marginRight: 3 }} />
+                            {t.astroFallback.sunriseLabel}
+                          </>
+                        ) : (
+                          <>
+                            <Sunset size={12} style={{ verticalAlign: '-1px', marginRight: 3 }} />
+                            {t.astroFallback.sunsetLabel}
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <div className="astro-fallback-item-time">{geo.localTimeStr}</div>
+                    <div className="astro-fallback-item-meta">
+                      <span>
+                        {t.astroFallback.azimuthLabel}: {Math.round(geo.azimuthDeg)}° {geo.compassDir}
+                      </span>
+                      <span>
+                        {t.astroFallback.goldenHourLabel}: {geo.goldenHourStartStr}–{geo.goldenHourEndStr}
+                      </span>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              <div className="astro-fallback-footer">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Compass size={13} />
+                  {t.astroFallback.windyHint}
+                </span>
+                <span className="mono">
+                  {displayLocation.lat.toFixed(3)}°, {displayLocation.lon.toFixed(3)}°
+                </span>
+              </div>
+            </section>
+          ) : (
+            /* 3-Day / 6-Event Sunrise & Sunset Forecast Strip */
+            <ForecastStrip
+              events={events}
+              alternateEvents={alternateEvents}
+              selectedEventId={activeEvent?.id ?? selectedEventId}
+              locale={locale}
+              loading={loading && events.length === 0}
+              onSelectEvent={handleSelectEvent}
+            />
+          )}
 
           {/* Primary Split Workspace: Interactive Windy Map + Forecast Dossier */}
           <section className="workspace-split" aria-label={t.workspace.mapTitle}>
@@ -617,9 +861,13 @@ export default function App() {
               alternateEvent={activeAlternateEvent}
               locale={locale}
               pickerTelemetry={pickerTelemetry}
-              source={bundle?.source}
+              source={activeBundle?.source}
+              proxyReference={activeBundle?.proxyReference}
               snapshotSlotLabel={snapshotSlotLabel}
-              generatedAtMs={bundle?.generatedAtMs}
+              generatedAtMs={activeBundle?.generatedAtMs}
+              loadingLiveAction={loading}
+              onRequestExactLive={handleRequestExactLive}
+              onLoadCompanionModel={handleLoadCompanionModel}
               onOpenMethodology={() => setMethodologyOpen(true)}
             />
           </section>
@@ -688,8 +936,8 @@ export default function App() {
           <div>
             <strong>RosySky · 霞光观测台</strong> —{' '}
             {locale === 'zh'
-              ? '日本主要城市每日 5 次定时预载刷新（01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST）· 基于地球曲率光路追踪与 CAMS 气溶胶模型'
-              : 'Scheduled 5×/day preloaded forecasts for Japan major cities (01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST) · Earth-curvature ray tracing & CAMS AOD'}
+              ? '日本主要城市每日 5 次定时预载刷新（01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST）· 全球任意城市按需实时与区域参考回退'
+              : 'Scheduled 5×/day preloaded forecasts for Japan major cities (01:00 / 04:30 / 09:00 / 13:30 / 15:30 JST) · On-demand live & regional proxy fallback worldwide'}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center' }}>
             <span>
@@ -738,10 +986,11 @@ export default function App() {
         isAdmin={isAdmin}
         locale={locale}
         location={displayLocation}
-        bundle={bundle}
+        bundle={activeBundle}
         manifest={manifest}
         windyApiKey={windyApiKey}
         policy={accessPolicy}
+        customSearches={customSearches}
         onClose={() => setAdminOpen(false)}
         onLoginSuccess={handleAdminLoginSuccess}
         onLogout={handleAdminLogout}
@@ -749,6 +998,8 @@ export default function App() {
         onUpdatePolicy={handleUpdatePolicy}
         onForceLiveRefresh={handleForceLiveRefresh}
         onClearAllCaches={handleClearAllCaches}
+        onSelectCustomCity={handleSelectCustomCity}
+        onClearCustomSearches={handleClearCustomSearches}
       />
     </div>
   );

@@ -1,9 +1,21 @@
 import type { CSSProperties } from 'react';
-import { BookOpen, Clock, Crosshair, Database, Radio, Sunrise, Sunset } from 'lucide-react';
+import {
+  BookOpen,
+  Clock,
+  Compass,
+  Crosshair,
+  Database,
+  Layers,
+  Loader2,
+  Radio,
+  Sunrise,
+  Sunset,
+} from 'lucide-react';
 import type {
   EventForecast,
   ForecastSource,
   Locale,
+  ProxyReferenceInfo,
   UncertaintyLevel,
   WindyPickerTelemetry,
 } from '../engine/types';
@@ -15,6 +27,8 @@ import {
   formatEventKind,
   formatForecastSource,
   formatPhenomenonTitle,
+  formatProxyExplanation,
+  formatProxyStationName,
   formatShortDateLabel,
   formatTierLabel,
   formatUncertaintyLevel,
@@ -30,7 +44,26 @@ export interface ForecastDossierProps {
   source?: ForecastSource;
   snapshotSlotLabel?: string;
   generatedAtMs?: number;
+  proxyReference?: ProxyReferenceInfo;
+  onRequestExactLive?: () => void;
+  onLoadCompanionModel?: () => void;
+  loadingLiveAction?: boolean;
   onOpenMethodology: () => void;
+}
+
+function getSourcePillModifier(source: ForecastSource): string {
+  switch (source) {
+    case 'snapshot':
+      return 'is-snapshot';
+    case 'live':
+      return 'is-live';
+    case 'live_lite':
+      return 'is-live-lite';
+    case 'cached_live':
+      return 'is-cached-live';
+    case 'regional_proxy':
+      return 'is-proxy';
+  }
 }
 
 function buildSpectrumGradient(colors: string[]): string {
@@ -70,6 +103,10 @@ export function ForecastDossier({
   source,
   snapshotSlotLabel,
   generatedAtMs,
+  proxyReference,
+  onRequestExactLive,
+  onLoadCompanionModel,
+  loadingLiveAction,
   onOpenMethodology,
 }: ForecastDossierProps) {
   const t = getStrings(locale);
@@ -165,21 +202,44 @@ export function ForecastDossier({
       : `${t.dossier.targetValidPrefix} ${eventKindText} ${event.geometry.localTimeStr} (${shortDateText})`;
   const targetUtcText = formatUtcTarget(event.geometry.eventTimestampMs);
 
-  const sourceBadgeText = source
-    ? source === 'snapshot' && snapshotSlotLabel
-      ? `${formatForecastSource(source, locale)} · ${snapshotSlotLabel}`
-      : formatForecastSource(source, locale)
-    : null;
-  const sourceBaseTooltip =
-    source === 'snapshot'
-      ? t.source.snapshotTooltip
-      : source === 'cached_live'
-        ? t.source.cachedLiveTooltip
-        : t.source.liveTooltip;
+  const sourceBadgeText = (() => {
+    if (!source) return null;
+    if (source === 'snapshot' && snapshotSlotLabel) {
+      return `${formatForecastSource(source, locale)} · ${snapshotSlotLabel}`;
+    }
+    if (source === 'regional_proxy' && proxyReference) {
+      return `${formatForecastSource(source, locale)} · ~${Math.max(1, Math.round(proxyReference.distanceKm))} km`;
+    }
+    return formatForecastSource(source, locale);
+  })();
+
+  const sourceBaseTooltip = (() => {
+    switch (source) {
+      case 'snapshot':
+        return t.source.snapshotTooltip;
+      case 'cached_live':
+        return t.source.cachedLiveTooltip;
+      case 'live_lite':
+        return t.source.liveLiteTooltip;
+      case 'regional_proxy':
+        return proxyReference
+          ? formatProxyExplanation(proxyReference, locale)
+          : t.source.proxyTooltip;
+      default:
+        return t.source.liveTooltip;
+    }
+  })();
+
   const sourceBadgeTooltip =
     typeof generatedAtMs === 'number' && Number.isFinite(generatedAtMs)
       ? `${sourceBaseTooltip} (${t.source.generatedPrefix}: ${formatUtcTarget(generatedAtMs)})`
       : sourceBaseTooltip;
+
+  const showProxyBanner = source === 'regional_proxy' && proxyReference != null;
+  const showCompanionCompare =
+    (source === 'live_lite' || source === 'cached_live') &&
+    !alternateEvent &&
+    typeof onLoadCompanionModel === 'function';
 
   return (
     <aside
@@ -215,11 +275,13 @@ export function ForecastDossier({
           {source && sourceBadgeText ? (
             <span
               id="dossier-source-badge"
-              className={`dossier-source-badge dossier-source-badge--${source}`}
+              className={`dossier-source-badge dossier-source-badge--${source} source-pill ${getSourcePillModifier(source)}`}
               title={sourceBadgeTooltip}
             >
               {source === 'snapshot' ? (
                 <Database size={11} aria-hidden="true" />
+              ) : source === 'regional_proxy' ? (
+                <Compass size={11} aria-hidden="true" />
               ) : (
                 <Radio size={11} aria-hidden="true" />
               )}
@@ -227,6 +289,46 @@ export function ForecastDossier({
             </span>
           ) : null}
         </div>
+
+        {showProxyBanner && proxyReference ? (
+          <div id="dossier-proxy-banner" className="dossier-proxy-callout" role="note">
+            <div className="dossier-proxy-callout-head">
+              <span className="dossier-proxy-callout-title">
+                <Compass size={13} aria-hidden="true" />
+                <span>{t.dossier.proxyCalloutTitle}</span>
+              </span>
+              <span className="dossier-proxy-callout-station mono">
+                {formatProxyStationName(proxyReference, locale)} · ~
+                {Math.max(1, Math.round(proxyReference.distanceKm))} km
+              </span>
+            </div>
+            <p className="dossier-proxy-callout-body">
+              {formatProxyExplanation(proxyReference, locale)}
+            </p>
+            {onRequestExactLive ? (
+              <div className="dossier-proxy-callout-actions">
+                <button
+                  id="dossier-fetch-exact-btn"
+                  type="button"
+                  className="dossier-action-btn"
+                  disabled={Boolean(loadingLiveAction)}
+                  onClick={onRequestExactLive}
+                >
+                  {loadingLiveAction ? (
+                    <Loader2 size={12} className="obs-spin" aria-hidden="true" />
+                  ) : (
+                    <Radio size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {loadingLiveAction
+                      ? t.dossier.fetchingExactLiveBtn
+                      : t.dossier.fetchExactLiveBtn}
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="dossier-hero-metrics">
           <div className="dossier-score-block">
@@ -271,7 +373,7 @@ export function ForecastDossier({
         <p className="dossier-verdict">{verdict}</p>
       </div>
 
-      {/* 2. Dual-Model Spread Pill */}
+      {/* 2. Dual-Model Spread Pill or On-Demand Companion Model Trigger */}
       {modelSpread && alternateEvent ? (
         <div className="dossier-inline-band" aria-label={t.dossier.modelAgreementLabel}>
           <div className="dossier-band-left">
@@ -292,6 +394,38 @@ export function ForecastDossier({
               {t.dossier.vsModel} {formatModelTag(alternateEvent.model)}{' '}
               {alternateEvent.vividnessIndex.toFixed(2)}
             </span>
+          </div>
+        </div>
+      ) : showCompanionCompare ? (
+        <div
+          className="dossier-inline-band dossier-companion-band"
+          aria-label={t.dossier.modelAgreementLabel}
+        >
+          <div className="dossier-band-left">
+            <span className="mono">{formatModelTag(event.model)}</span>
+            <span>· {t.dossier.singleModelNote}</span>
+          </div>
+          <div className="dossier-band-right">
+            <button
+              id="dossier-load-alt-btn"
+              type="button"
+              className="dossier-action-btn dossier-action-btn--subtle"
+              disabled={Boolean(loadingLiveAction)}
+              onClick={onLoadCompanionModel}
+            >
+              {loadingLiveAction ? (
+                <Loader2 size={12} className="obs-spin" aria-hidden="true" />
+              ) : (
+                <Layers size={12} aria-hidden="true" />
+              )}
+              <span>
+                {loadingLiveAction
+                  ? t.dossier.loadingCompanionModel
+                  : event.model === 'gfs'
+                    ? t.dossier.compareWithEcmwf
+                    : t.dossier.compareWithGfs}
+              </span>
+            </button>
           </div>
         </div>
       ) : null}

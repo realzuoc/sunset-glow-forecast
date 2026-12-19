@@ -1,4 +1,7 @@
-import { STANDARD_PRESSURE_ALTITUDE_KM } from '../engine/types.ts';
+import {
+  RAY_SAMPLE_DISTANCES_KM,
+  STANDARD_PRESSURE_ALTITUDE_KM,
+} from '../engine/types.ts';
 import type {
   AtmosphericColumn,
   EventForecast,
@@ -16,6 +19,7 @@ import {
   buildEventForecast,
   computeRayPathCoordinates,
   computeSolarEvent,
+  destinationPoint,
 } from '../engine/index.ts';
 import {
   haversineDistanceKm,
@@ -35,6 +39,7 @@ const GFS_ENDPOINT = 'https://api.open-meteo.com/v1/gfs';
 const ECMWF_ENDPOINT = 'https://api.open-meteo.com/v1/ecmwf';
 const CAMS_ENDPOINT = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const GEOCODING_ENDPOINT = 'https://geocoding-api.open-meteo.com/v1/search';
+const NOMINATIM_SEARCH_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 
 const CUSTOMER_GFS_ENDPOINT = 'https://customer-api.open-meteo.com/v1/gfs';
 const CUSTOMER_ECMWF_ENDPOINT = 'https://customer-api.open-meteo.com/v1/ecmwf';
@@ -50,6 +55,7 @@ const LEGACY_SESSION_CACHE_PREFIX = 'rosysky:forecast:v2:';
 const MAX_MEMORY_CACHE_ENTRIES = 24;
 const BATCH_RATE_LIMIT_BACKOFF_MS = 62_000;
 const BATCH_WAVE_DELAY_MS = 350;
+const NOMINATIM_TIMEOUT_MS = 5_000;
 
 const GFS_SURFACE_VARS = [
   'temperature_2m',
@@ -91,6 +97,14 @@ const WIND_STEERING_LEVEL_SET = new Set<PressureLevelHpa>(WIND_STEERING_LEVELS);
 const FETCH_RAY_DISTANCES_KM = [
   -100, 0, 75, 150, 225, 300, 400, 525, 650,
 ] as const;
+
+/** Lightweight ray-path sampling distances (7 distances -> 13 unique coords across sunrise + sunset). */
+export const LITE_RAY_DISTANCES_KM = [
+  -100, 0, 100, 200, 325, 475, 650,
+] as const;
+
+/** Minimal emergency ray-path distances for HTTP 429 / timeout degradation (3 distances -> 5 unique coords). */
+export const MICRO_RAY_DISTANCES_KM = [0, 200, 400] as const;
 
 const GFS_HOURLY_QUERY = [
   ...GFS_SURFACE_VARS,
@@ -150,6 +164,27 @@ interface OpenMeteoGeocodingResponse {
   reason?: string;
 }
 
+interface NominatimSearchItem {
+  lat?: string;
+  lon?: string;
+  name?: string;
+  display_name?: string;
+  address?: {
+    city?: string;
+    town?: string;
+    village?: string;
+    municipality?: string;
+    hamlet?: string;
+    suburb?: string;
+    county?: string;
+    state?: string;
+    province?: string;
+    region?: string;
+    country?: string;
+    country_code?: string;
+  };
+}
+
 interface CachedForecastEntry {
   savedAtMs: number;
   epochKey: string;
@@ -167,6 +202,24 @@ interface RayCoordinate {
   distanceKm: number;
   lat: number;
   lon: number;
+}
+
+interface RayBatchPlan {
+  sunriseCoords: RayCoordinate[];
+  sunsetCoords: RayCoordinate[];
+  combinedCoords: RayCoordinate[];
+  sunriseOriginIdx: number;
+  split: (all: OpenMeteoPointResponse[] | null) => {
+    sunrise: OpenMeteoPointResponse[] | null;
+    sunset: OpenMeteoPointResponse[] | null;
+  };
+}
+
+interface FetchJsonOptions {
+  timeoutMs?: number;
+  retries?: number;
+  retryOn429?: boolean;
+  retryOnTimeout?: boolean;
 }
 
 interface TimeBracket {
@@ -330,9 +383,27 @@ function parseRetryAfterMs(headerVal: string | null): number {
   return 0;
 }
 
+function isRateLimitOrTimeoutError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('http 429') ||
+      msg.includes('429') ||
+      msg.includes('rate limit') ||
+      msg.includes('timed out') ||
+      msg.includes('timeout') ||
+      msg.includes('abort')
+    );
+  }
+  return false;
+}
+
 async function fetchJsonWithRetry<T>(
   url: string,
-  options: { timeoutMs?: number; retries?: number } = {},
+  options: FetchJsonOptions = {},
 ): Promise<T> {
   const batchMode = isSnapshotBatchMode();
   const timeoutMs = batchMode
@@ -341,6 +412,8 @@ async function fetchJsonWithRetry<T>(
   const retries = batchMode
     ? Math.max(options.retries ?? 2, 3)
     : (options.retries ?? 2);
+  const allow429Retry = batchMode || options.retryOn429 !== false;
+  const allowTimeoutRetry = batchMode || options.retryOnTimeout !== false;
   let lastError: Error = new Error('Network request failed');
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -369,7 +442,8 @@ async function fetchJsonWithRetry<T>(
 
         lastError = new Error(`Open-Meteo request failed (${reason})`);
         const isRateLimit = response.status === 429;
-        const retryable = isRateLimit || response.status >= 500;
+        const retryable =
+          (isRateLimit && allow429Retry) || response.status >= 500;
 
         if (retryable && attempt < retries) {
           shouldRetry = true;
@@ -413,18 +487,25 @@ async function fetchJsonWithRetry<T>(
       }
     } catch (err) {
       const isAbort =
-        err instanceof DOMException && err.name === 'AbortError';
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error &&
+          (err.name === 'AbortError' || err.name === 'TimeoutError'));
       lastError = isAbort
         ? new Error(`Open-Meteo request timed out after ${timeoutMs}ms`)
         : err instanceof Error
           ? err
           : new Error(String(err));
 
-      // Do not retry non-retryable upstream API/4xx validation errors.
+      // Do not retry non-retryable upstream API/4xx validation errors or gated 429/timeout.
+      const is429Error = lastError.message.includes('HTTP 429');
+      const is4xxError =
+        lastError.message.startsWith('Open-Meteo request failed (HTTP 4') &&
+        !is429Error;
       const nonRetryable =
         lastError.message.startsWith('Open-Meteo API error:') ||
-        (lastError.message.startsWith('Open-Meteo request failed (HTTP 4') &&
-          !lastError.message.includes('HTTP 429'));
+        is4xxError ||
+        (is429Error && !allow429Retry) ||
+        (isAbort && !allowTimeoutRetry);
 
       if (!nonRetryable && attempt < retries) {
         shouldRetry = true;
@@ -564,6 +645,7 @@ function buildCoordinateQuery(coords: readonly RayCoordinate[]): {
 async function fetchModelRay(
   model: WeatherModel,
   coords: readonly RayCoordinate[],
+  retryOptions: FetchJsonOptions = { timeoutMs: 22_000, retries: 2 },
 ): Promise<OpenMeteoPointResponse[]> {
   const { latParam, lonParam } = buildCoordinateQuery(coords);
   const hourly = model === 'gfs' ? GFS_HOURLY_QUERY : ECMWF_HOURLY_QUERY;
@@ -575,7 +657,7 @@ async function fetchModelRay(
 
   const raw = await fetchJsonWithRetry<
     OpenMeteoPointResponse | OpenMeteoPointResponse[]
-  >(url, { timeoutMs: 22_000, retries: 2 });
+  >(url, retryOptions);
 
   return normalizePointArray(raw);
 }
@@ -591,9 +673,15 @@ async function fetchCamsRay(
   );
 
   try {
+    const batchMode = isSnapshotBatchMode();
     const raw = await fetchJsonWithRetry<
       OpenMeteoPointResponse | OpenMeteoPointResponse[]
-    >(url, { timeoutMs: 16_000, retries: 1 });
+    >(url, {
+      timeoutMs: 16_000,
+      retries: batchMode ? 2 : 1,
+      retryOn429: batchMode,
+      retryOnTimeout: batchMode,
+    });
     return normalizePointArray(raw);
   } catch {
     return null;
@@ -640,93 +728,299 @@ function computeIanaUtcOffsetSeconds(
     const asUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
     const offsetSec = Math.round((asUtcMs - nowMs) / 60_000) * 60;
     if (Math.abs(offsetSec) > 14 * 3600) return null;
-    return offsetSec;
+    return offsetSec === 0 ? 0 : offsetSec;
   } catch {
     return null;
   }
 }
 
-async function fetchLocationTimezoneMeta(
+/**
+ * Resolves an immediate zero-API timezone/elevation estimate before the main
+ * `timezone=auto` model batch runs; exact timezone, UTC offset, and elevation
+ * are then updated from the primary model's origin point response.
+ */
+function resolveInitialTimezoneMeta(
   location: LocationPoint,
-): Promise<{ timezone: string; utcOffsetSeconds: number; elevationM: number }> {
-  const lat = clampLatitude(location.lat);
-  const lon = normalizeLongitude(location.lon);
+  lat: number,
+  lon: number,
+  nowMs: number,
+): { timezone: string; utcOffsetSeconds: number; elevationM: number } {
   const metaKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
   const cached = timezoneMetaCache.get(metaKey);
-  if (cached && Date.now() - cached.savedAtMs < TZ_META_TTL_MS) {
+  if (cached && nowMs - cached.savedAtMs < TZ_META_TTL_MS) {
     return {
       timezone: cached.timezone,
       utcOffsetSeconds: cached.utcOffsetSeconds,
-      elevationM: cached.elevationM,
+      elevationM: location.elevationM ?? cached.elevationM,
     };
   }
 
-  // Zero-API fast path when an explicit IANA timezone and elevation are already known.
-  if (
-    location.timezone &&
-    typeof location.elevationM === 'number' &&
-    Number.isFinite(location.elevationM)
-  ) {
+  if (location.timezone) {
     const computedOffset = computeIanaUtcOffsetSeconds(
       location.timezone,
-      Date.now(),
+      nowMs,
     );
     if (computedOffset !== null) {
-      const resolved = {
+      return {
         timezone: location.timezone,
         utcOffsetSeconds: computedOffset,
-        elevationM: location.elevationM,
+        elevationM: location.elevationM ?? 0,
       };
-      timezoneMetaCache.set(metaKey, {
-        ...resolved,
-        savedAtMs: Date.now(),
-      });
-      return resolved;
     }
   }
 
-  const fallbackOffset = Math.round(lon / 15) * 3600;
-  const fallbackTz = location.timezone ?? formatFallbackTimezone(fallbackOffset);
-  const fallbackElev = location.elevationM ?? 0;
+  const rawOffset = Math.round(lon / 15) * 3600;
+  const fallbackOffset = rawOffset === 0 ? 0 : rawOffset;
+  return {
+    timezone: location.timezone ?? formatFallbackTimezone(fallbackOffset),
+    utcOffsetSeconds: fallbackOffset,
+    elevationM: location.elevationM ?? 0,
+  };
+}
 
-  try {
-    const url = buildOpenMeteoUrl(
-      'gfs',
-      `latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
-        `&hourly=temperature_2m&forecast_days=1&timezone=auto&timeformat=unixtime`,
-    );
-    const raw = await fetchJsonWithRetry<
-      OpenMeteoPointResponse | OpenMeteoPointResponse[]
-    >(url, { timeoutMs: 10_000, retries: 1 });
-    const point = normalizePointArray(raw)[0];
-    const utcOffsetSeconds =
-      typeof point?.utc_offset_seconds === 'number' &&
-      Number.isFinite(point.utc_offset_seconds)
-        ? point.utc_offset_seconds
-        : fallbackOffset;
-    const timezone =
-      typeof point?.timezone === 'string' && point.timezone.length > 0
-        ? point.timezone
-        : fallbackTz;
-    const elevationM =
-      typeof point?.elevation === 'number' && Number.isFinite(point.elevation)
-        ? point.elevation
-        : fallbackElev;
+function buildCombinedRayBatch(
+  lat: number,
+  lon: number,
+  sunriseAz: number,
+  sunsetAz: number,
+  distancesKm: readonly number[],
+): RayBatchPlan {
+  const sunriseCoords = computeRayPathCoordinates(
+    lat,
+    lon,
+    sunriseAz,
+    distancesKm,
+  );
+  const sunsetCoords = computeRayPathCoordinates(
+    lat,
+    lon,
+    sunsetAz,
+    distancesKm,
+  );
 
-    timezoneMetaCache.set(metaKey, {
-      timezone,
-      utcOffsetSeconds,
-      elevationM,
-      savedAtMs: Date.now(),
-    });
-    return { timezone, utcOffsetSeconds, elevationM };
-  } catch {
-    return {
-      timezone: fallbackTz,
-      utcOffsetSeconds: fallbackOffset,
-      elevationM: fallbackElev,
-    };
+  const sunriseOriginIdx = sunriseCoords.findIndex((c) => c.distanceKm === 0);
+  const combinedCoords: RayCoordinate[] = [...sunriseCoords];
+  for (let i = 0; i < sunsetCoords.length; i++) {
+    if (sunsetCoords[i].distanceKm === 0 && sunriseOriginIdx >= 0) continue;
+    combinedCoords.push(sunsetCoords[i]);
   }
+
+  const split = (
+    all: OpenMeteoPointResponse[] | null,
+  ): {
+    sunrise: OpenMeteoPointResponse[] | null;
+    sunset: OpenMeteoPointResponse[] | null;
+  } => {
+    if (!all || all.length === 0) return { sunrise: null, sunset: null };
+    const sunrise = all.slice(0, sunriseCoords.length);
+    const sunset: OpenMeteoPointResponse[] = new Array(sunsetCoords.length);
+    let cursor = sunriseCoords.length;
+    for (let i = 0; i < sunsetCoords.length; i++) {
+      if (sunsetCoords[i].distanceKm === 0 && sunriseOriginIdx >= 0) {
+        sunset[i] = all[sunriseOriginIdx] ?? all[0];
+      } else {
+        sunset[i] = all[cursor] ?? all[0];
+        cursor++;
+      }
+    }
+    return { sunrise, sunset };
+  };
+
+  return {
+    sunriseCoords,
+    sunsetCoords,
+    combinedCoords,
+    sunriseOriginIdx,
+    split,
+  };
+}
+
+function alignPointsByDistance(
+  targetCoords: readonly RayCoordinate[],
+  sourceCoords: readonly RayCoordinate[],
+  sourcePoints: readonly OpenMeteoPointResponse[] | null,
+): OpenMeteoPointResponse[] | null {
+  if (!sourcePoints || sourcePoints.length === 0) return null;
+  if (targetCoords === sourceCoords && sourcePoints.length >= targetCoords.length) {
+    return [...sourcePoints];
+  }
+  return targetCoords.map((target) => {
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < sourceCoords.length; i++) {
+      const diff = Math.abs(sourceCoords[i].distanceKm - target.distanceKm);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return sourcePoints[bestIdx] ?? sourcePoints[0];
+  });
+}
+
+function lerpScalar(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function interpolateWindVector(
+  speedLo: number,
+  dirLo: number,
+  speedHi: number,
+  dirHi: number,
+  t: number,
+): { speedMs: number; dirDeg: number } {
+  const degToRad = Math.PI / 180;
+  const uLo = -speedLo * Math.sin(dirLo * degToRad);
+  const vLo = -speedLo * Math.cos(dirLo * degToRad);
+  const uHi = -speedHi * Math.sin(dirHi * degToRad);
+  const vHi = -speedHi * Math.cos(dirHi * degToRad);
+  const u = uLo + (uHi - uLo) * t;
+  const v = vLo + (vHi - vLo) * t;
+  const speedMs = Math.hypot(u, v);
+  const dirDeg =
+    speedMs > 1e-4
+      ? ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360
+      : t < 0.5
+        ? dirLo
+        : dirHi;
+  return { speedMs, dirDeg };
+}
+
+function cloneColumnAtCoord(
+  col: AtmosphericColumn,
+  distanceKm: number,
+  lat: number,
+  lon: number,
+): AtmosphericColumn {
+  return {
+    ...col,
+    distanceKm,
+    lat,
+    lon,
+    levels: col.levels.map((lv) => ({ ...lv })),
+  };
+}
+
+function interpolateColumnPair(
+  lo: AtmosphericColumn,
+  hi: AtmosphericColumn,
+  t: number,
+  distanceKm: number,
+  lat: number,
+  lon: number,
+): AtmosphericColumn {
+  const temp2m = lerpScalar(lo.temp2m, hi.temp2m, t);
+  const rh2m = clamp(lerpScalar(lo.rh2m, hi.rh2m, t), 0, 100);
+  const dewPoint2m = Math.min(lerpScalar(lo.dewPoint2m, hi.dewPoint2m, t), temp2m);
+  const wind10 = interpolateWindVector(
+    lo.windSpeed10m,
+    lo.windDir10m,
+    hi.windSpeed10m,
+    hi.windDir10m,
+    t,
+  );
+
+  const levels: PressureSample[] = lo.levels.map((lvLo, idx) => {
+    const lvHi =
+      hi.levels[idx]?.pressureHpa === lvLo.pressureHpa
+        ? hi.levels[idx]
+        : (hi.levels.find((l) => l.pressureHpa === lvLo.pressureHpa) ?? lvLo);
+    const tempC = lerpScalar(lvLo.tempC, lvHi.tempC, t);
+    const rh = clamp(lerpScalar(lvLo.rh, lvHi.rh, t), 0, 100);
+    const dewPointC = Math.min(lerpScalar(lvLo.dewPointC, lvHi.dewPointC, t), tempC);
+    const wind = interpolateWindVector(
+      lvLo.windSpeedMs,
+      lvLo.windDirDeg,
+      lvHi.windSpeedMs,
+      lvHi.windDirDeg,
+      t,
+    );
+    return {
+      pressureHpa: lvLo.pressureHpa,
+      altitudeKm: lerpScalar(lvLo.altitudeKm, lvHi.altitudeKm, t),
+      tempC,
+      dewPointC,
+      rh,
+      cloudCover: clamp(lerpScalar(lvLo.cloudCover, lvHi.cloudCover, t), 0, 100),
+      windSpeedMs: wind.speedMs,
+      windDirDeg: wind.dirDeg,
+    };
+  });
+
+  return {
+    distanceKm,
+    lat,
+    lon,
+    elevationM: lerpScalar(lo.elevationM, hi.elevationM, t),
+    temp2m,
+    rh2m,
+    dewPoint2m,
+    cloudTotal: clamp(lerpScalar(lo.cloudTotal, hi.cloudTotal, t), 0, 100),
+    cloudLow: clamp(lerpScalar(lo.cloudLow, hi.cloudLow, t), 0, 100),
+    cloudMid: clamp(lerpScalar(lo.cloudMid, hi.cloudMid, t), 0, 100),
+    cloudHigh: clamp(lerpScalar(lo.cloudHigh, hi.cloudHigh, t), 0, 100),
+    visibilityM: clamp(lerpScalar(lo.visibilityM, hi.visibilityM, t), 100, 100_000),
+    precipMm: Math.max(0, lerpScalar(lo.precipMm, hi.precipMm, t)),
+    cape: Math.max(0, lerpScalar(lo.cape, hi.cape, t)),
+    pblHeightM: clamp(lerpScalar(lo.pblHeightM, hi.pblHeightM, t), 100, 5000),
+    windSpeed10m: wind10.speedMs,
+    windDir10m: wind10.dirDeg,
+    aod550: clamp(lerpScalar(lo.aod550, hi.aod550, t), 0.01, 4.0),
+    dustUgM3: Math.max(0, lerpScalar(lo.dustUgM3, hi.dustUgM3, t)),
+    pm25UgM3: Math.max(0, lerpScalar(lo.pm25UgM3, hi.pm25UgM3, t)),
+    pm10UgM3: Math.max(0, lerpScalar(lo.pm10UgM3, hi.pm10UgM3, t)),
+    levels,
+  };
+}
+
+/**
+ * Smoothly interpolates sampled ray columns (9-point standard, 7-point lite, or
+ * 3-point micro) onto the standard 16-point `RAY_SAMPLE_DISTANCES_KM` grid
+ * (`-100..650 km`) with exact great-circle `destinationPoint` coordinates and
+ * clean edge clamping.
+ */
+function interpolateColumnsToRayGrid(
+  sampledColumns: readonly AtmosphericColumn[],
+  observerLat: number,
+  observerLon: number,
+  azimuthDeg: number,
+  targetDistancesKm: readonly number[] = RAY_SAMPLE_DISTANCES_KM,
+): AtmosphericColumn[] {
+  if (sampledColumns.length === 0) return [];
+  const sorted = [...sampledColumns].sort((a, b) => a.distanceKm - b.distanceKm);
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+
+  return targetDistancesKm.map((distKm) => {
+    const pt = destinationPoint(observerLat, observerLon, azimuthDeg, distKm);
+    const lat = Number(pt.lat.toFixed(4));
+    const lon = Number(pt.lon.toFixed(4));
+
+    if (sorted.length === 1 || distKm <= first.distanceKm) {
+      return cloneColumnAtCoord(first, distKm, lat, lon);
+    }
+    if (distKm >= last.distanceKm) {
+      return cloneColumnAtCoord(last, distKm, lat, lon);
+    }
+
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const lo = sorted[i];
+      const hi = sorted[i + 1];
+      if (Math.abs(lo.distanceKm - distKm) < 1e-6) {
+        return cloneColumnAtCoord(lo, distKm, lat, lon);
+      }
+      if (Math.abs(hi.distanceKm - distKm) < 1e-6) {
+        return cloneColumnAtCoord(hi, distKm, lat, lon);
+      }
+      if (distKm > lo.distanceKm && distKm < hi.distanceKm) {
+        const span = Math.max(1e-6, hi.distanceKm - lo.distanceKm);
+        const t = (distKm - lo.distanceKm) / span;
+        return interpolateColumnPair(lo, hi, t, distKm, lat, lon);
+      }
+    }
+
+    return cloneColumnAtCoord(last, distKm, lat, lon);
+  });
 }
 
 function buildColumnsForEvent(
@@ -996,6 +1290,13 @@ function makeCacheKey(
   return `${epochKey}:${lat.toFixed(2)},${lon.toFixed(2)},${activeModel}`;
 }
 
+function hasAlternateEvents(bundle: FullForecastBundle): boolean {
+  return (
+    Array.isArray(bundle.alternateModelEvents) &&
+    bundle.alternateModelEvents.length > 0
+  );
+}
+
 function readCachedForecast(
   key: string,
   epochKey: string,
@@ -1008,7 +1309,7 @@ function readCachedForecast(
       mem.epochKey === epochKey &&
       now - mem.savedAtMs < MAX_LIVE_CACHE_AGE_MS
     ) {
-      if (!requireAlternate || Boolean(mem.bundle.alternateModelEvents)) {
+      if (!requireAlternate || hasAlternateEvents(mem.bundle)) {
         return mem.bundle;
       }
     } else {
@@ -1033,7 +1334,7 @@ function readCachedForecast(
       globalThis.localStorage.removeItem(storageKey);
       return null;
     }
-    if (requireAlternate && !parsed.bundle.alternateModelEvents) {
+    if (requireAlternate && !hasAlternateEvents(parsed.bundle)) {
       return null;
     }
     memoryForecastCache.set(key, parsed);
@@ -1151,97 +1452,227 @@ function parseDirectCoordinates(input: string): LocationPoint | null {
   return reverseLabelLocation(lat, lon);
 }
 
+async function searchNominatimFallback(
+  query: string,
+  locale: Locale,
+  geocodingLang: string,
+  preloadedMatches: readonly LocationPoint[],
+): Promise<LocationPoint[]> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(
+    () => controller.abort(),
+    NOMINATIM_TIMEOUT_MS,
+  );
+
+  try {
+    const url =
+      `${NOMINATIM_SEARCH_ENDPOINT}?format=json&limit=5&addressdetails=1` +
+      `&q=${encodeURIComponent(query)}`;
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'Accept-Language': geocodingLang,
+      },
+    });
+    if (!response.ok) return [];
+
+    const items = (await response.json()) as unknown;
+    if (!Array.isArray(items)) return [];
+
+    const japanRemote: LocationPoint[] = [];
+    const otherRemote: LocationPoint[] = [];
+    const accepted: LocationPoint[] = [];
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as NominatimSearchItem;
+      const parsedLat = Number.parseFloat(item.lat ?? '');
+      const parsedLon = Number.parseFloat(item.lon ?? '');
+      if (
+        !Number.isFinite(parsedLat) ||
+        !Number.isFinite(parsedLon) ||
+        Math.abs(parsedLat) > 90 ||
+        Math.abs(parsedLon) > 180
+      ) {
+        continue;
+      }
+
+      const lat = Number(clampLatitude(parsedLat).toFixed(4));
+      const lon = Number(normalizeLongitude(parsedLon).toFixed(4));
+
+      const isDuplicate =
+        preloadedMatches.some(
+          (p) => haversineDistanceKm(p.lat, p.lon, lat, lon) <= 15,
+        ) ||
+        accepted.some((p) => haversineDistanceKm(p.lat, p.lon, lat, lon) <= 15);
+      if (isDuplicate) continue;
+
+      const addr = item.address;
+      const name =
+        item.name?.trim() ||
+        addr?.city?.trim() ||
+        addr?.town?.trim() ||
+        addr?.village?.trim() ||
+        addr?.municipality?.trim() ||
+        addr?.hamlet?.trim() ||
+        addr?.suburb?.trim() ||
+        addr?.county?.trim() ||
+        item.display_name?.split(',')[0]?.trim() ||
+        '';
+      if (!name) continue;
+
+      const rawAdmin =
+        addr?.state?.trim() ||
+        addr?.province?.trim() ||
+        addr?.region?.trim() ||
+        addr?.county?.trim() ||
+        undefined;
+      const admin = rawAdmin && rawAdmin !== name ? rawAdmin : undefined;
+      const country = addr?.country?.trim() || undefined;
+      const isJapan =
+        addr?.country_code?.toLowerCase() === 'jp' ||
+        country === 'Japan' ||
+        country === '日本';
+
+      const point: LocationPoint = {
+        name,
+        nameZh: locale === 'zh' ? name : undefined,
+        admin,
+        country,
+        lat,
+        lon,
+        isPreloaded: false,
+      };
+
+      accepted.push(point);
+      if (isJapan) {
+        japanRemote.push(point);
+      } else {
+        otherRemote.push(point);
+      }
+    }
+
+    return [...japanRemote, ...otherRemote];
+  } catch {
+    return [];
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 /**
  * Searches preloaded Japan-first catalog instantaneously first, then merges
- * deduplicated Open-Meteo Geocoding results (favoring Japanese matches) for
- * custom locations outside the preloaded catalog.
+ * deduplicated Open-Meteo Geocoding results (favoring Japanese matches),
+ * falling back to OpenStreetMap Nominatim when Open-Meteo Geocoding fails or
+ * returns 0 results for queries of length >= 2. Never throws.
  */
 export async function searchLocations(
   query: string,
-  locale: Locale,
+  locale: Locale = 'en',
 ): Promise<LocationPoint[]> {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-
-  const directCoord = parseDirectCoordinates(trimmed);
-  if (directCoord) {
-    return [directCoord];
-  }
-
-  const preloadedMatches = searchPreloadedCatalog(trimmed);
-  const geocodingLang = /[\u3040-\u30ff]/.test(trimmed) ? 'ja' : locale;
-
-  const url = buildOpenMeteoUrl(
-    'geocoding',
-    `name=${encodeURIComponent(trimmed)}` +
-      `&count=8&language=${encodeURIComponent(geocodingLang)}&format=json`,
-  );
-
-  let remoteMatches: LocationPoint[] = [];
-
   try {
-    const data = await fetchJsonWithRetry<OpenMeteoGeocodingResponse>(url, {
-      timeoutMs: 8000,
-      retries: 1,
-    });
-    if (data && Array.isArray(data.results)) {
-      const japanRemote: LocationPoint[] = [];
-      const otherRemote: LocationPoint[] = [];
+    const trimmed = query.trim();
+    if (!trimmed) return [];
 
-      for (const item of data.results) {
-        if (
-          typeof item.name !== 'string' ||
-          typeof item.latitude !== 'number' ||
-          typeof item.longitude !== 'number'
-        ) {
-          continue;
-        }
-
-        const lat = Number(item.latitude.toFixed(4));
-        const lon = Number(item.longitude.toFixed(4));
-
-        // Deduplicate against preloaded catalog matches within 15 km.
-        const isDuplicatePreloaded = preloadedMatches.some(
-          (p) => haversineDistanceKm(p.lat, p.lon, lat, lon) <= 15,
-        );
-        if (isDuplicatePreloaded) continue;
-
-        const isJapan =
-          item.country_code === 'JP' ||
-          item.country === 'Japan' ||
-          item.country === '日本' ||
-          item.timezone === 'Asia/Tokyo';
-
-        const point: LocationPoint = {
-          name: item.name,
-          nameZh: locale === 'zh' ? item.name : undefined,
-          admin: typeof item.admin1 === 'string' ? item.admin1 : undefined,
-          country: typeof item.country === 'string' ? item.country : undefined,
-          lat,
-          lon,
-          elevationM:
-            typeof item.elevation === 'number' && Number.isFinite(item.elevation)
-              ? item.elevation
-              : undefined,
-          timezone:
-            typeof item.timezone === 'string' ? item.timezone : undefined,
-          isPreloaded: false,
-        };
-
-        if (isJapan) {
-          japanRemote.push(point);
-        } else {
-          otherRemote.push(point);
-        }
-      }
-
-      remoteMatches = [...japanRemote, ...otherRemote];
+    const directCoord = parseDirectCoordinates(trimmed);
+    if (directCoord) {
+      return [directCoord];
     }
-  } catch {
-    // Gracefully return preloaded catalog hits even if Geocoding API fails.
-  }
 
-  return [...preloadedMatches.slice(0, 8), ...remoteMatches].slice(0, 10);
+    const preloadedMatches = searchPreloadedCatalog(trimmed);
+    const geocodingLang = /[\u3040-\u30ff]/.test(trimmed) ? 'ja' : locale;
+
+    const url = buildOpenMeteoUrl(
+      'geocoding',
+      `name=${encodeURIComponent(trimmed)}` +
+        `&count=8&language=${encodeURIComponent(geocodingLang)}&format=json`,
+    );
+
+    let remoteMatches: LocationPoint[] = [];
+    let openMeteoFailed = false;
+    let openMeteoRawCount = 0;
+
+    try {
+      const data = await fetchJsonWithRetry<OpenMeteoGeocodingResponse>(url, {
+        timeoutMs: 8000,
+        retries: 1,
+        retryOn429: false,
+        retryOnTimeout: false,
+      });
+      if (data && Array.isArray(data.results)) {
+        openMeteoRawCount = data.results.length;
+        const japanRemote: LocationPoint[] = [];
+        const otherRemote: LocationPoint[] = [];
+
+        for (const item of data.results) {
+          if (
+            typeof item.name !== 'string' ||
+            typeof item.latitude !== 'number' ||
+            typeof item.longitude !== 'number'
+          ) {
+            continue;
+          }
+
+          const lat = Number(item.latitude.toFixed(4));
+          const lon = Number(item.longitude.toFixed(4));
+
+          // Deduplicate against preloaded catalog matches within 15 km.
+          const isDuplicatePreloaded = preloadedMatches.some(
+            (p) => haversineDistanceKm(p.lat, p.lon, lat, lon) <= 15,
+          );
+          if (isDuplicatePreloaded) continue;
+
+          const isJapan =
+            item.country_code === 'JP' ||
+            item.country === 'Japan' ||
+            item.country === '日本' ||
+            item.timezone === 'Asia/Tokyo';
+
+          const point: LocationPoint = {
+            name: item.name,
+            nameZh: locale === 'zh' ? item.name : undefined,
+            admin: typeof item.admin1 === 'string' ? item.admin1 : undefined,
+            country:
+              typeof item.country === 'string' ? item.country : undefined,
+            lat,
+            lon,
+            elevationM:
+              typeof item.elevation === 'number' &&
+              Number.isFinite(item.elevation)
+                ? item.elevation
+                : undefined,
+            timezone:
+              typeof item.timezone === 'string' ? item.timezone : undefined,
+            isPreloaded: false,
+          };
+
+          if (isJapan) {
+            japanRemote.push(point);
+          } else {
+            otherRemote.push(point);
+          }
+        }
+
+        remoteMatches = [...japanRemote, ...otherRemote];
+      }
+    } catch {
+      openMeteoFailed = true;
+    }
+
+    if ((openMeteoFailed || openMeteoRawCount === 0) && trimmed.length >= 2) {
+      remoteMatches = await searchNominatimFallback(
+        trimmed,
+        locale,
+        geocodingLang,
+        preloadedMatches,
+      );
+    }
+
+    return [...preloadedMatches.slice(0, 8), ...remoteMatches].slice(0, 10);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -1289,6 +1720,8 @@ export function clearForecastCache(): void {
 
 export interface FetchFullForecastOptions {
   forceLive?: boolean;
+  /** Lightweight single-model + 7-distance (13 unique coords) fetch for custom locations. */
+  lightweight?: boolean;
   /** Called strictly when a real live Open-Meteo network call is about to run (after snapshot & cache misses). Throw to block/rate-limit. */
   beforeLiveFetch?: () => void;
   /** Called after a real live Open-Meteo network fetch completes so caller can record API usage. */
@@ -1303,6 +1736,7 @@ export interface FetchFullForecastOptions {
  *  1. Static precomputed city snapshot (`./data/cities/<slug>.json`) -> ZERO API calls
  *  2. Slot-aligned `localStorage` + memory cache (valid until next JST refresh window)
  *  3. Live Open-Meteo GFS / ECMWF IFS + CAMS Air Quality multi-coordinate batch fetch
+ *     (with automatic micro-ray fallback on HTTP 429 or timeout)
  */
 export async function fetchFullForecast(
   location: LocationPoint,
@@ -1311,6 +1745,8 @@ export async function fetchFullForecast(
   options?: FetchFullForecastOptions,
 ): Promise<FullForecastBundle> {
   const forceLive = Boolean(options?.forceLive);
+  const lightweight = Boolean(options?.lightweight);
+  const effectiveIncludeAlternate = lightweight ? false : includeAlternateModel;
   const isBrowser = typeof window !== 'undefined';
 
   // Step 0: Preload-first static snapshot check (browser only, unless forceLive).
@@ -1324,27 +1760,83 @@ export async function fetchFullForecast(
   const lat = clampLatitude(location.lat);
   const lon = normalizeLongitude(location.lon);
   const epochKey = getSlotEpochKey();
+  const alternateModel: WeatherModel = activeModel === 'gfs' ? 'ecmwf' : 'gfs';
   const cacheKey = makeCacheKey(lat, lon, activeModel, epochKey);
+  const altCacheKey = makeCacheKey(lat, lon, alternateModel, epochKey);
 
-  // Step 1: Slot-aligned client cache check.
+  // Step 1: Slot-aligned client cache check (including opposite-model zero-API swap).
   if (!forceLive) {
-    const cached = readCachedForecast(cacheKey, epochKey, includeAlternateModel);
+    const requireAlternate = !lightweight && includeAlternateModel;
+    const cached = readCachedForecast(cacheKey, epochKey, requireAlternate);
     if (cached) {
+      const mergedLocation: LocationPoint = {
+        ...cached.location,
+        ...location,
+        timezone: cached.timezone,
+        elevationM: location.elevationM ?? cached.location.elevationM,
+      };
+      if (cached.activeModel === activeModel) {
+        return {
+          ...cached,
+          source: 'cached_live',
+          nextScheduledUpdateMs: getNextRefreshTimestampMs(),
+          location: mergedLocation,
+        };
+      }
+      if (hasAlternateEvents(cached) && cached.alternateModelEvents) {
+        return {
+          ...cached,
+          activeModel,
+          events: cached.alternateModelEvents,
+          alternateModelEvents: cached.events,
+          source: 'cached_live',
+          isLightweightLive: false,
+          nextScheduledUpdateMs: getNextRefreshTimestampMs(),
+          location: mergedLocation,
+        };
+      }
+    }
+
+    // Check opposite model cache key for a dual-model bundle we can swap with 0 API calls.
+    const oppositeCached = readCachedForecast(altCacheKey, epochKey, true);
+    if (
+      oppositeCached &&
+      hasAlternateEvents(oppositeCached) &&
+      oppositeCached.alternateModelEvents
+    ) {
+      const mergedLocation: LocationPoint = {
+        ...oppositeCached.location,
+        ...location,
+        timezone: oppositeCached.timezone,
+        elevationM: location.elevationM ?? oppositeCached.location.elevationM,
+      };
+      if (oppositeCached.activeModel !== activeModel) {
+        return {
+          ...oppositeCached,
+          activeModel,
+          events: oppositeCached.alternateModelEvents,
+          alternateModelEvents: oppositeCached.events,
+          source: 'cached_live',
+          isLightweightLive: false,
+          nextScheduledUpdateMs: getNextRefreshTimestampMs(),
+          location: mergedLocation,
+        };
+      }
       return {
-        ...cached,
+        ...oppositeCached,
         source: 'cached_live',
         nextScheduledUpdateMs: getNextRefreshTimestampMs(),
-        location: {
-          ...cached.location,
-          ...location,
-          timezone: cached.timezone,
-          elevationM: location.elevationM ?? cached.location.elevationM,
-        },
+        location: mergedLocation,
       };
     }
   }
 
-  const flightKey = `${cacheKey}:${includeAlternateModel ? 'dual' : 'single'}:${forceLive ? 'live' : 'std'}`;
+  const flightMode = effectiveIncludeAlternate
+    ? 'dual'
+    : lightweight
+      ? 'lite'
+      : 'single';
+  const flightKey = `${cacheKey}:${flightMode}:${forceLive ? 'live' : 'std'}`;
   const existingFlight = inFlightForecasts.get(flightKey);
   if (existingFlight) {
     const result = await existingFlight;
@@ -1363,15 +1855,161 @@ export async function fetchFullForecast(
   options?.beforeLiveFetch?.();
 
   const workPromise = (async (): Promise<FullForecastBundle> => {
-    // Step A: Determine exact location timezone, UTC offset, and surface elevation.
-    const meta = await fetchLocationTimezoneMeta({ ...location, lat, lon });
-    const { timezone, utcOffsetSeconds, elevationM } = meta;
-
-    // Step B: Compute 6 SolarEventGeometry objects (Day 0, 1, 2 x Sunrise/Sunset).
     const nowMs = Date.now();
+    const initialMeta = resolveInitialTimezoneMeta(location, lat, lon, nowMs);
+
+    // Compute preliminary Day 1 sunrise/sunset azimuths (solar azimuth varies <0.6° across 3 days).
+    const prelimDay1ISO = getLocalDateISO(
+      nowMs,
+      initialMeta.utcOffsetSeconds,
+      1,
+    );
+    const prelimSunrise = computeSolarEvent(
+      lat,
+      lon,
+      prelimDay1ISO,
+      1,
+      'sunrise',
+      initialMeta.utcOffsetSeconds,
+    );
+    const prelimSunset = computeSolarEvent(
+      lat,
+      lon,
+      prelimDay1ISO,
+      1,
+      'sunset',
+      initialMeta.utcOffsetSeconds,
+    );
+
+    const sunriseAz = Number.isFinite(prelimSunrise.azimuthDeg)
+      ? prelimSunrise.azimuthDeg
+      : 90;
+    const sunsetAz = Number.isFinite(prelimSunset.azimuthDeg)
+      ? prelimSunset.azimuthDeg
+      : 270;
+
+    const baseDistances = lightweight
+      ? LITE_RAY_DISTANCES_KM
+      : FETCH_RAY_DISTANCES_KM;
+    const basePlan = buildCombinedRayBatch(
+      lat,
+      lon,
+      sunriseAz,
+      sunsetAz,
+      baseDistances,
+    );
+
+    const batchMode = isSnapshotBatchMode();
+    let primaryPlan: RayBatchPlan = basePlan;
+
+    const fetchPrimaryWithMicroFallback = async (): Promise<
+      OpenMeteoPointResponse[]
+    > => {
+      try {
+        return await fetchModelRay(activeModel, basePlan.combinedCoords, {
+          timeoutMs: 22_000,
+          retries: batchMode ? 3 : 1,
+          retryOn429: batchMode,
+          retryOnTimeout: batchMode,
+        });
+      } catch (err) {
+        if (!isRateLimitOrTimeoutError(err)) {
+          throw err;
+        }
+        const microPlan = buildCombinedRayBatch(
+          lat,
+          lon,
+          sunriseAz,
+          sunsetAz,
+          MICRO_RAY_DISTANCES_KM,
+        );
+        primaryPlan = microPlan;
+        return await fetchModelRay(activeModel, microPlan.combinedCoords, {
+          timeoutMs: 18_000,
+          retries: 0,
+          retryOn429: false,
+          retryOnTimeout: false,
+        });
+      }
+    };
+
+    // Step C: Fetch primary model, CAMS Air Quality, and optional alternate model.
+    let primaryAll: OpenMeteoPointResponse[];
+    let camsAll: OpenMeteoPointResponse[] | null;
+    let altAll: OpenMeteoPointResponse[] | null;
+
+    if (batchMode) {
+      primaryAll = await fetchPrimaryWithMicroFallback();
+      await sleep(BATCH_WAVE_DELAY_MS);
+      camsAll = await fetchCamsRay(basePlan.combinedCoords);
+      if (effectiveIncludeAlternate) {
+        await sleep(BATCH_WAVE_DELAY_MS);
+        altAll = await fetchModelRay(alternateModel, basePlan.combinedCoords, {
+          timeoutMs: 22_000,
+          retries: 3,
+          retryOn429: true,
+          retryOnTimeout: true,
+        }).catch(() => null);
+      } else {
+        altAll = null;
+      }
+    } else {
+      [primaryAll, camsAll, altAll] = await Promise.all([
+        fetchPrimaryWithMicroFallback(),
+        fetchCamsRay(basePlan.combinedCoords),
+        effectiveIncludeAlternate
+          ? fetchModelRay(alternateModel, basePlan.combinedCoords, {
+              timeoutMs: 22_000,
+              retries: 1,
+              retryOn429: false,
+              retryOnTimeout: false,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+    }
+
+    const primarySplit = primaryPlan.split(primaryAll);
+    const camsSplit = basePlan.split(camsAll);
+    const altSplit = basePlan.split(altAll);
+    const primarySunrise = primarySplit.sunrise ?? primaryAll;
+    const primarySunset = primarySplit.sunset ?? primaryAll;
+    const camsSunriseBase = camsSplit.sunrise;
+    const camsSunsetBase = camsSplit.sunset;
+    const altSunrise = altSplit.sunrise;
+    const altSunset = altSplit.sunset;
+
+    // Resolve authoritative timezone, UTC offset, and elevation from the observer origin point.
+    const primaryOrigin =
+      primarySunrise[
+        primaryPlan.sunriseOriginIdx >= 0 ? primaryPlan.sunriseOriginIdx : 0
+      ] ?? primarySunrise[0];
+
+    const utcOffsetSeconds =
+      typeof primaryOrigin?.utc_offset_seconds === 'number' &&
+      Number.isFinite(primaryOrigin.utc_offset_seconds)
+        ? primaryOrigin.utc_offset_seconds
+        : initialMeta.utcOffsetSeconds;
+    const timezone =
+      typeof primaryOrigin?.timezone === 'string' &&
+      primaryOrigin.timezone.length > 0
+        ? primaryOrigin.timezone
+        : initialMeta.timezone;
+    const elevationM =
+      typeof primaryOrigin?.elevation === 'number' &&
+      Number.isFinite(primaryOrigin.elevation)
+        ? primaryOrigin.elevation
+        : initialMeta.elevationM;
+
+    timezoneMetaCache.set(`${lat.toFixed(2)},${lon.toFixed(2)}`, {
+      timezone,
+      utcOffsetSeconds,
+      elevationM,
+      savedAtMs: Date.now(),
+    });
+
+    // Step B (exact): Compute 6 SolarEventGeometry objects (Day 0, 1, 2 x Sunrise/Sunset).
     const dayIndices: readonly (0 | 1 | 2)[] = [0, 1, 2];
     const kinds: readonly EventKind[] = ['sunrise', 'sunset'];
-
     const geometries: SolarEventGeometry[] = [];
     for (const dayIndex of dayIndices) {
       const dateISO = getLocalDateISO(nowMs, utcOffsetSeconds, dayIndex);
@@ -1382,136 +2020,68 @@ export async function fetchFullForecast(
       }
     }
 
-    // Across 3 consecutive days, solar azimuth shifts by <0.6 deg: share Day 1 ray geometry.
-    const day1Sunrise =
-      geometries.find((g) => g.dayIndex === 1 && g.kind === 'sunrise') ??
-      geometries[0];
-    const day1Sunset =
-      geometries.find((g) => g.dayIndex === 1 && g.kind === 'sunset') ??
-      geometries[1];
-
-    const sunriseAz = Number.isFinite(day1Sunrise.azimuthDeg)
-      ? day1Sunrise.azimuthDeg
-      : 90;
-    const sunsetAz = Number.isFinite(day1Sunset.azimuthDeg)
-      ? day1Sunset.azimuthDeg
-      : 270;
-
-    const sunriseCoords = computeRayPathCoordinates(
-      lat,
-      lon,
-      sunriseAz,
-      FETCH_RAY_DISTANCES_KM,
+    const primaryCamsSunrise = alignPointsByDistance(
+      primaryPlan.sunriseCoords,
+      basePlan.sunriseCoords,
+      camsSunriseBase,
     );
-    const sunsetCoords = computeRayPathCoordinates(
-      lat,
-      lon,
-      sunsetAz,
-      FETCH_RAY_DISTANCES_KM,
+    const primaryCamsSunset = alignPointsByDistance(
+      primaryPlan.sunsetCoords,
+      basePlan.sunsetCoords,
+      camsSunsetBase,
     );
 
-    // Combine sunrise + sunset sharing the observer origin (distanceKm === 0) once -> 17 unique coords
-    const sunriseOriginIdx = sunriseCoords.findIndex((c) => c.distanceKm === 0);
-    const combinedCoords: RayCoordinate[] = [...sunriseCoords];
-    for (let i = 0; i < sunsetCoords.length; i++) {
-      if (sunsetCoords[i].distanceKm === 0 && sunriseOriginIdx >= 0) continue;
-      combinedCoords.push(sunsetCoords[i]);
-    }
+    const observerElevationFallback = location.elevationM ?? elevationM;
 
-    const splitCombined = (
-      all: OpenMeteoPointResponse[] | null,
-    ): {
-      sunrise: OpenMeteoPointResponse[] | null;
-      sunset: OpenMeteoPointResponse[] | null;
-    } => {
-      if (!all || all.length === 0) return { sunrise: null, sunset: null };
-      const sunrise = all.slice(0, sunriseCoords.length);
-      const sunset: OpenMeteoPointResponse[] = new Array(sunsetCoords.length);
-      let cursor = sunriseCoords.length;
-      for (let i = 0; i < sunsetCoords.length; i++) {
-        if (sunsetCoords[i].distanceKm === 0 && sunriseOriginIdx >= 0) {
-          sunset[i] = all[sunriseOriginIdx] ?? all[0];
-        } else {
-          sunset[i] = all[cursor] ?? all[0];
-          cursor++;
-        }
-      }
-      return { sunrise, sunset };
-    };
-
-    const alternateModel: WeatherModel =
-      activeModel === 'gfs' ? 'ecmwf' : 'gfs';
-
-    // Step C: Fetch primary model, CAMS Air Quality, and optional alternate model (only 3 requests total!).
-    let primaryAll: OpenMeteoPointResponse[];
-    let camsAll: OpenMeteoPointResponse[] | null;
-    let altAll: OpenMeteoPointResponse[] | null;
-
-    if (isSnapshotBatchMode()) {
-      primaryAll = await fetchModelRay(activeModel, combinedCoords);
-      await sleep(BATCH_WAVE_DELAY_MS);
-      camsAll = await fetchCamsRay(combinedCoords);
-      if (includeAlternateModel) {
-        await sleep(BATCH_WAVE_DELAY_MS);
-        altAll = await fetchModelRay(alternateModel, combinedCoords).catch(
-          () => null,
-        );
-      } else {
-        altAll = null;
-      }
-    } else {
-      [primaryAll, camsAll, altAll] = await Promise.all([
-        fetchModelRay(activeModel, combinedCoords),
-        fetchCamsRay(combinedCoords),
-        includeAlternateModel
-          ? fetchModelRay(alternateModel, combinedCoords).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-    }
-
-    const primarySplit = splitCombined(primaryAll);
-    const camsSplit = splitCombined(camsAll);
-    const altSplit = splitCombined(altAll);
-    const primarySunrise = primarySplit.sunrise ?? primaryAll;
-    const primarySunset = primarySplit.sunset ?? primaryAll;
-    const camsSunrise = camsSplit.sunrise;
-    const camsSunset = camsSplit.sunset;
-    const altSunrise = altSplit.sunrise;
-    const altSunset = altSplit.sunset;
-
-    // Step D: Build interpolated 16-point atmospheric columns & physical EventForecasts.
+    // Step D: Build & interpolate full 16-point atmospheric columns & physical EventForecasts.
     const events: EventForecast[] = geometries.map((geometry) => {
       const isSunrise = geometry.kind === 'sunrise';
-      const coords = isSunrise ? sunriseCoords : sunsetCoords;
+      const coords = isSunrise
+        ? primaryPlan.sunriseCoords
+        : primaryPlan.sunsetCoords;
       const wxPoints = isSunrise ? primarySunrise : primarySunset;
-      const camsPoints = isSunrise ? camsSunrise : camsSunset;
+      const camsPoints = isSunrise ? primaryCamsSunrise : primaryCamsSunset;
 
-      const columns = buildColumnsForEvent(
+      const sampledColumns = buildColumnsForEvent(
         activeModel,
         coords,
         wxPoints,
         camsPoints,
         geometry.eventTimestampMs,
-        elevationM,
+        observerElevationFallback,
+      );
+      const columns = interpolateColumnsToRayGrid(
+        sampledColumns,
+        lat,
+        lon,
+        geometry.azimuthDeg,
       );
       return buildEventForecast(activeModel, geometry, columns, utcOffsetSeconds);
     });
 
     let alternateModelEvents: EventForecast[] | undefined;
-    if (includeAlternateModel && altSunrise && altSunset) {
+    if (effectiveIncludeAlternate && altSunrise && altSunset) {
       alternateModelEvents = geometries.map((geometry) => {
         const isSunrise = geometry.kind === 'sunrise';
-        const coords = isSunrise ? sunriseCoords : sunsetCoords;
+        const coords = isSunrise
+          ? basePlan.sunriseCoords
+          : basePlan.sunsetCoords;
         const wxPoints = isSunrise ? altSunrise : altSunset;
-        const camsPoints = isSunrise ? camsSunrise : camsSunset;
+        const camsPoints = isSunrise ? camsSunriseBase : camsSunsetBase;
 
-        const columns = buildColumnsForEvent(
+        const sampledColumns = buildColumnsForEvent(
           alternateModel,
           coords,
           wxPoints,
           camsPoints,
           geometry.eventTimestampMs,
-          elevationM,
+          observerElevationFallback,
+        );
+        const columns = interpolateColumnsToRayGrid(
+          sampledColumns,
+          lat,
+          lon,
+          geometry.azimuthDeg,
         );
         return buildEventForecast(
           alternateModel,
@@ -1539,17 +2109,17 @@ export async function fetchFullForecast(
       activeModel,
       events,
       alternateModelEvents,
-      source: 'live',
+      source: lightweight ? 'live_lite' : 'live',
+      ...(lightweight ? { isLightweightLive: true } : {}),
       nextScheduledUpdateMs,
     };
 
-    if (isBrowser) {
+    if (!batchMode) {
       writeCachedForecast(cacheKey, epochKey, bundle);
 
       // Also cache the companion model under the same refresh slot so toggling
       // GFS <-> ECMWF on a custom location requires zero extra API calls.
       if (alternateModelEvents && alternateModelEvents.length > 0) {
-        const altCacheKey = makeCacheKey(lat, lon, alternateModel, epochKey);
         const companionBundle: FullForecastBundle = {
           ...bundle,
           activeModel: alternateModel,

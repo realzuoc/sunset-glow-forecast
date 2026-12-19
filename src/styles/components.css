@@ -254,6 +254,22 @@
   line-height: 1.4;
 }
 
+.search-live-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: hsla(35, 92%, 62%, 0.11);
+  border: 1px solid hsla(35, 92%, 62%, 0.25);
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent-amber);
+  line-height: 1.4;
+}
+
 .obs-search-option-sub {
   font-size: 0.74rem;
   color: var(--text-muted);
@@ -536,13 +552,12 @@
   font-weight: 500;
 }
 
-.obs-source-pill {
+.obs-source-pill,
+.source-pill {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-inset);
@@ -554,22 +569,44 @@
   white-space: nowrap;
 }
 
-.obs-source-pill--snapshot {
+.obs-source-pill {
+  height: 24px;
+  padding: 0 9px;
+}
+
+.obs-source-pill--snapshot,
+.source-pill.is-snapshot {
   background: var(--accent-cyan-soft);
   border-color: hsla(197, 66%, 56%, 0.28);
   color: var(--accent-cyan);
 }
 
-.obs-source-pill--live {
+.obs-source-pill--live,
+.source-pill.is-live {
   background: var(--accent-amber-soft);
-  border-color: hsla(35, 92%, 62%, 0.28);
+  border-color: hsla(35, 92%, 62%, 0.3);
   color: var(--accent-amber);
 }
 
-.obs-source-pill--cached_live {
+.obs-source-pill--live_lite,
+.source-pill.is-live-lite {
+  background: hsla(35, 86%, 58%, 0.13);
+  border-color: hsla(35, 86%, 58%, 0.32);
+  color: var(--accent-amber);
+}
+
+.obs-source-pill--cached_live,
+.source-pill.is-cached-live {
   background: var(--accent-ochre-soft);
   border-color: hsla(38, 44%, 52%, 0.3);
   color: var(--accent-ochre);
+}
+
+.obs-source-pill--regional_proxy,
+.source-pill.is-proxy {
+  background: hsla(204, 34%, 54%, 0.13);
+  border-color: hsla(204, 38%, 62%, 0.28);
+  color: hsl(202, 46%, 74%);
 }
 
 /* Spin utility for active loader icon only */
@@ -634,6 +671,174 @@
   background: var(--bg-interactive);
   border-color: var(--border-subtle);
   color: var(--text-primary);
+}
+
+/* Rate-Limit Banner & Astronomical Ephemeris Fallback Strip */
+.rate-limit-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--accent-amber);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.rate-limit-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px var(--space-3);
+}
+
+.rate-limit-banner-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--accent-amber);
+}
+
+.rate-limit-banner-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.rate-limit-banner-body {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.rate-limit-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rate-limit-shortcuts-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.astro-fallback-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid hsl(202, 46%, 64%);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.astro-fallback-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px var(--space-4);
+}
+
+.astro-fallback-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.astro-fallback-title {
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--text-primary);
+}
+
+.astro-fallback-desc {
+  font-size: 0.81rem;
+  line-height: 1.52;
+  color: var(--text-secondary);
+  max-width: 78ch;
+}
+
+.astro-fallback-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.astro-fallback-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.astro-fallback-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.astro-fallback-item-kind {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.astro-fallback-item-kind--sunrise {
+  color: var(--accent-amber);
+}
+
+.astro-fallback-item-kind--sunset {
+  color: var(--accent-vermilion);
+}
+
+.astro-fallback-item-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.15rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+
+.astro-fallback-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.69rem;
+  color: var(--text-muted);
+}
+
+.astro-fallback-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px var(--space-3);
+  font-size: 0.76rem;
+  color: var(--text-muted);
 }
 
 /* --------------------------------------------------------------------------
@@ -964,6 +1169,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  height: auto;
   padding: 2px 7px;
   border-radius: 4px;
   border: 1px solid var(--border-subtle);
@@ -986,10 +1192,113 @@
   color: var(--accent-amber);
 }
 
+.dossier-source-badge--live_lite {
+  background: hsla(35, 86%, 58%, 0.13);
+  border-color: hsla(35, 86%, 58%, 0.32);
+  color: var(--accent-amber);
+}
+
 .dossier-source-badge--cached_live {
   background: var(--accent-ochre-soft);
   border-color: hsla(38, 44%, 52%, 0.3);
   color: var(--accent-ochre);
+}
+
+.dossier-source-badge--regional_proxy {
+  background: hsla(204, 34%, 54%, 0.13);
+  border-color: hsla(204, 38%, 62%, 0.28);
+  color: hsl(202, 46%, 74%);
+}
+
+/* Regional Proxy Station Callout & On-Demand Live Actions */
+.dossier-proxy-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  margin-bottom: var(--space-3);
+  background: hsla(218, 22%, 8.5%, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid hsl(202, 46%, 64%);
+  border-radius: var(--radius-sm);
+}
+
+.dossier-proxy-callout-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.dossier-proxy-callout-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: hsl(202, 46%, 76%);
+}
+
+.dossier-proxy-callout-station {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.dossier-proxy-callout-body {
+  font-size: 0.76rem;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.dossier-proxy-callout-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.dossier-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid hsla(35, 92%, 62%, 0.34);
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.dossier-action-btn:hover:not(:disabled) {
+  background: hsla(35, 92%, 62%, 0.22);
+  border-color: hsla(35, 92%, 62%, 0.5);
+  color: var(--text-primary);
+}
+
+.dossier-action-btn--subtle {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+.dossier-action-btn--subtle:hover:not(:disabled) {
+  background: var(--bg-interactive);
+  border-color: var(--border-strong);
+  color: var(--accent-amber);
+}
+
+.dossier-companion-band {
+  gap: 8px var(--space-3);
 }
 
 .dossier-hero-metrics {
@@ -1931,6 +2240,131 @@
   color: var(--accent-amber);
 }
 
+/* Admin Custom (Non-Preloaded) City Search Telemetry */
+.admin-custom-searches-card {
+  padding: var(--space-4);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.admin-custom-searches-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.admin-custom-clear-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 0.72rem;
+}
+
+.admin-custom-search-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  overflow: hidden;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.admin-custom-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.admin-custom-search-row:last-child {
+  border-bottom: 0;
+}
+
+.admin-custom-search-row:hover {
+  background: hsla(218, 17%, 16%, 0.55);
+}
+
+.admin-custom-search-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-custom-search-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.admin-custom-search-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-custom-search-country {
+  flex: 0 0 auto;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.admin-custom-search-coords {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.admin-custom-search-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.admin-custom-hit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.admin-custom-search-time {
+  font-size: 0.69rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.admin-inspect-btn {
+  height: 27px;
+  padding: 0 9px;
+  font-size: 0.73rem;
+}
+
+.admin-custom-search-empty {
+  padding: 14px 12px;
+  text-align: center;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 /* Operations & Workflow Link */
 .admin-actions-row {
   display: flex;
@@ -2218,7 +2652,8 @@
    -------------------------------------------------------------------------- */
 
 @media (max-width: 1180px) {
-  .forecast-strip-grid {
+  .forecast-strip-grid,
+  .astro-fallback-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
@@ -2252,6 +2687,16 @@
   .admin-inputs-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .admin-custom-search-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .admin-custom-search-meta {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    order: 3;
+  }
 }
 
 @media (max-width: 720px) {
@@ -2259,7 +2704,8 @@
     position: static;
   }
 
-  .forecast-strip-grid {
+  .forecast-strip-grid,
+  .astro-fallback-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
@@ -2295,6 +2741,11 @@
 
   .dossier-inline-band {
     padding: 9px var(--space-4);
+  }
+
+  .astro-fallback-card,
+  .rate-limit-banner {
+    padding: var(--space-3) var(--space-4);
   }
 
   .modal-header,

@@ -287,7 +287,19 @@ export interface EventForecast {
   shootBrief: ShootBrief;
 }
 
-export type ForecastSource = 'snapshot' | 'live' | 'cached_live';
+export type ForecastSource =
+  | 'snapshot'
+  | 'live'
+  | 'live_lite'
+  | 'cached_live'
+  | 'regional_proxy';
+
+export interface ProxyReferenceInfo {
+  slug: string;
+  cityName: string;
+  cityNameZh?: string;
+  distanceKm: number;
+}
 
 export type RefreshSlotId =
   | 'late_night'
@@ -354,6 +366,8 @@ export interface FullForecastBundle {
   snapshotSlotId?: RefreshSlotId;
   snapshotSlug?: string;
   nextScheduledUpdateMs?: number;
+  proxyReference?: ProxyReferenceInfo;
+  isLightweightLive?: boolean;
 }
 
 export interface WindyPickerTelemetry {

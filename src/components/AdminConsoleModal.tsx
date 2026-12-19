@@ -9,6 +9,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MapPin,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -29,18 +30,24 @@ import {
   formatEventKind,
   formatForecastSource,
   formatLocationDisplayName,
+  formatProxyStationName,
   formatRefreshSlotLabel,
   formatShortDateLabel,
   getStrings,
 } from '../i18n/translations';
 import {
+  clearCustomCitySearches,
   DEFAULT_PUBLIC_POLICY,
+  getCustomCitySearches,
   getLiveApiUsageStats,
   resetLiveApiUsage,
   setAdminSession,
   verifyAdminCredentials,
 } from '../services/accessControl';
-import type { LiveApiUsageStats } from '../services/accessControl';
+import type {
+  CustomCitySearchRecord,
+  LiveApiUsageStats,
+} from '../services/accessControl';
 import { DEFAULT_WINDY_API_KEY } from '../services/presets';
 
 export interface AdminConsoleModalProps {
@@ -52,6 +59,7 @@ export interface AdminConsoleModalProps {
   manifest: SnapshotManifest | null;
   windyApiKey: string;
   policy: PublicAccessPolicy;
+  customSearches?: CustomCitySearchRecord[];
   onClose: () => void;
   onLoginSuccess: () => void;
   onLogout: () => void;
@@ -59,6 +67,8 @@ export interface AdminConsoleModalProps {
   onUpdatePolicy: (policy: PublicAccessPolicy) => void;
   onForceLiveRefresh: () => void;
   onClearAllCaches: () => void;
+  onSelectCustomCity?: (record: CustomCitySearchRecord) => void;
+  onClearCustomSearches?: () => void;
 }
 
 type AdminTabId = 'overview' | 'limits' | 'keys' | 'diagnostics';
@@ -131,6 +141,32 @@ function formatCountdown(targetMs: number, nowMs: number, locale: Locale, immine
 
 function formatSourceShort(source: ForecastSource | undefined, locale: Locale): string {
   return formatForecastSource(source ?? 'live', locale);
+}
+
+function getSourcePillModifier(source: ForecastSource): string {
+  switch (source) {
+    case 'snapshot':
+      return 'is-snapshot';
+    case 'live':
+      return 'is-live';
+    case 'live_lite':
+      return 'is-live-lite';
+    case 'cached_live':
+      return 'is-cached-live';
+    case 'regional_proxy':
+      return 'is-proxy';
+  }
+}
+
+function formatShortCoords(lat: number, lon: number): string {
+  const latDir = lat >= 0 ? 'N' : 'S';
+  const lonDir = lon >= 0 ? 'E' : 'W';
+  return `${Math.abs(lat).toFixed(2)}°${latDir}, ${Math.abs(lon).toFixed(2)}°${lonDir}`;
+}
+
+function formatCompactTimestamp(ms: number): string {
+  const d = new Date(ms);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 /* --------------------------------------------------------------------------
@@ -279,12 +315,15 @@ interface AdminRootConsoleProps {
   manifest: SnapshotManifest | null;
   windyApiKey: string;
   policy: PublicAccessPolicy;
+  customSearches?: CustomCitySearchRecord[];
   onClose: () => void;
   onLogout: () => void;
   onUpdateWindyKey: (key: string) => void;
   onUpdatePolicy: (policy: PublicAccessPolicy) => void;
   onForceLiveRefresh: () => void;
   onClearAllCaches: () => void;
+  onSelectCustomCity?: (record: CustomCitySearchRecord) => void;
+  onClearCustomSearches?: () => void;
 }
 
 function AdminRootConsole({
@@ -294,12 +333,15 @@ function AdminRootConsole({
   manifest,
   windyApiKey,
   policy,
+  customSearches,
   onClose,
   onLogout,
   onUpdateWindyKey,
   onUpdatePolicy,
   onForceLiveRefresh,
   onClearAllCaches,
+  onSelectCustomCity,
+  onClearCustomSearches,
 }: AdminRootConsoleProps) {
   const t = getStrings(locale);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -307,9 +349,13 @@ function AdminRootConsole({
   const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Tab 1 action feedback
+  // Tab 1 action feedback & custom search telemetry
   const [refreshNotice, setRefreshNotice] = useState(false);
   const [cacheNotice, setCacheNotice] = useState(false);
+  const [localCustomSearches, setLocalCustomSearches] = useState<CustomCitySearchRecord[]>(() =>
+    getCustomCitySearches(),
+  );
+  const [customClearNotice, setCustomClearNotice] = useState(false);
 
   // Tab 2 draft policy & rolling usage stats
   const [draftPolicy, setDraftPolicy] = useState<PublicAccessPolicy>(policy);
@@ -326,9 +372,14 @@ function AdminRootConsole({
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
       setUsageStats(getLiveApiUsageStats());
+      if (customSearches === undefined) {
+        setLocalCustomSearches(getCustomCitySearches());
+      }
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [customSearches]);
+
+  const resolvedCustomSearches = customSearches ?? localCustomSearches;
 
   // Overview stats
   const cities = manifest?.cities ?? [];
@@ -411,6 +462,23 @@ function AdminRootConsole({
     onLogout();
   };
 
+  const handleInspectCustomCity = (record: CustomCitySearchRecord) => {
+    if (!onSelectCustomCity) return;
+    onSelectCustomCity(record);
+    onClose();
+  };
+
+  const handleClearCustomSearches = () => {
+    if (onClearCustomSearches) {
+      onClearCustomSearches();
+    } else {
+      clearCustomCitySearches();
+    }
+    setLocalCustomSearches([]);
+    setCustomClearNotice(true);
+    window.setTimeout(() => setCustomClearNotice(false), 2000);
+  };
+
   const tabs: Array<{ id: AdminTabId; label: string; icon: typeof ShieldCheck }> = [
     { id: 'overview', label: t.admin.tabOverview, icon: Clock },
     { id: 'limits', label: t.admin.tabLimits, icon: SlidersHorizontal },
@@ -419,6 +487,10 @@ function AdminRootConsole({
   ];
 
   const bundleSourceLabel = formatSourceShort(bundle?.source, locale);
+  const bundleSourceDiagnosticLabel =
+    bundle?.source === 'regional_proxy' && bundle.proxyReference
+      ? `${bundleSourceLabel} · ${formatProxyStationName(bundle.proxyReference, locale)} (~${Math.max(1, Math.round(bundle.proxyReference.distanceKm))} km)`
+      : bundleSourceLabel;
 
   return (
     <div
@@ -558,6 +630,82 @@ function AdminRootConsole({
                   );
                 })}
               </div>
+            </div>
+
+            <div id="admin-custom-searches" className="admin-block admin-custom-searches-card">
+              <div className="admin-block-head">
+                <div className="admin-custom-searches-title-group">
+                  <h3 className="admin-block-title">{t.admin.customSearchesTitle}</h3>
+                  <span className="section-eyebrow">{resolvedCustomSearches.length}</span>
+                </div>
+                <button
+                  id="admin-clear-custom-searches-btn"
+                  type="button"
+                  className="obs-btn obs-btn--ghost admin-custom-clear-btn"
+                  disabled={resolvedCustomSearches.length === 0 && !customClearNotice}
+                  onClick={handleClearCustomSearches}
+                >
+                  {customClearNotice ? <Check size={12} /> : <Trash2 size={12} />}
+                  <span>
+                    {customClearNotice
+                      ? t.admin.customSearchesClearDone
+                      : t.admin.customSearchesClearBtn}
+                  </span>
+                </button>
+              </div>
+              <p className="admin-block-desc">{t.admin.customSearchesSubtitle}</p>
+
+              {resolvedCustomSearches.length > 0 ? (
+                <div className="admin-custom-search-list">
+                  {resolvedCustomSearches.map((record, idx) => {
+                    const display = formatLocationDisplayName(record, locale);
+                    const sourceLabel = formatForecastSource(record.lastSource, locale);
+                    return (
+                      <div
+                        key={`${record.lat.toFixed(2)}-${record.lon.toFixed(2)}-${idx}`}
+                        className="admin-custom-search-row"
+                      >
+                        <div className="admin-custom-search-main">
+                          <div className="admin-custom-search-title-row">
+                            <span className="admin-custom-search-name">{display}</span>
+                            {record.country ? (
+                              <span className="admin-custom-search-country">{record.country}</span>
+                            ) : null}
+                          </div>
+                          <span className="admin-custom-search-coords mono">
+                            {formatShortCoords(record.lat, record.lon)}
+                          </span>
+                        </div>
+
+                        <div className="admin-custom-search-meta">
+                          <span className="admin-custom-hit-badge mono">{record.count}×</span>
+                          <span
+                            className={`dossier-source-badge dossier-source-badge--${record.lastSource} source-pill ${getSourcePillModifier(record.lastSource)}`}
+                          >
+                            {sourceLabel}
+                          </span>
+                          <span className="admin-custom-search-time mono">
+                            {formatCompactTimestamp(record.lastSearchedAtMs)}
+                          </span>
+                        </div>
+
+                        <button
+                          id={`admin-inspect-custom-${idx}`}
+                          type="button"
+                          className="obs-btn admin-inspect-btn"
+                          disabled={!onSelectCustomCity}
+                          onClick={() => handleInspectCustomCity(record)}
+                        >
+                          <MapPin size={12} aria-hidden="true" />
+                          <span>{t.admin.customSearchesInspectBtn}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="admin-custom-search-empty">{t.admin.customSearchesEmpty}</p>
+              )}
             </div>
 
             <div className="admin-block">
@@ -883,7 +1031,7 @@ function AdminRootConsole({
                     </div>
                     <div>
                       <dt>{t.admin.diagSource}</dt>
-                      <dd>{bundleSourceLabel}</dd>
+                      <dd>{bundleSourceDiagnosticLabel}</dd>
                     </div>
                     <div>
                       <dt>{t.admin.diagGenerated}</dt>
@@ -991,6 +1139,7 @@ export function AdminConsoleModal({
   manifest,
   windyApiKey,
   policy,
+  customSearches,
   onClose,
   onLoginSuccess,
   onLogout,
@@ -998,6 +1147,8 @@ export function AdminConsoleModal({
   onUpdatePolicy,
   onForceLiveRefresh,
   onClearAllCaches,
+  onSelectCustomCity,
+  onClearCustomSearches,
 }: AdminConsoleModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -1037,12 +1188,15 @@ export function AdminConsoleModal({
           manifest={manifest}
           windyApiKey={windyApiKey}
           policy={policy}
+          customSearches={customSearches}
           onClose={onClose}
           onLogout={onLogout}
           onUpdateWindyKey={onUpdateWindyKey}
           onUpdatePolicy={onUpdatePolicy}
           onForceLiveRefresh={onForceLiveRefresh}
           onClearAllCaches={onClearAllCaches}
+          onSelectCustomCity={onSelectCustomCity}
+          onClearCustomSearches={onClearCustomSearches}
         />
       ) : (
         <AdminLoginGate

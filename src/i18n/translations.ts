@@ -5,6 +5,7 @@ import type {
   ForecastSource,
   Locale,
   OpticalPhenomenonId,
+  ProxyReferenceInfo,
   RefreshSlotId,
   UncertaintyLevel,
   VividnessTier,
@@ -64,18 +65,25 @@ export interface UiStrings {
     adminOpenAria: string;
     adminConsoleAria: string;
     preloadedBadge: string;
+    liveSearchBadge: string;
   };
   source: {
     snapshotLabel: string;
     snapshotShort: string;
     liveLabel: string;
     liveShort: string;
+    liveLiteLabel: string;
+    liveLiteShort: string;
     cachedLiveLabel: string;
     cachedLiveShort: string;
+    proxyLabel: string;
+    proxyShort: string;
     generatedPrefix: string;
     snapshotTooltip: string;
     liveTooltip: string;
+    liveLiteTooltip: string;
     cachedLiveTooltip: string;
+    proxyTooltip: string;
   };
   rateLimit: {
     disabledTitle: string;
@@ -87,6 +95,18 @@ export interface UiStrings {
     retryInPrefix: string;
     secondsUnit: string;
     preloadedHint: string;
+  };
+  astroFallback: {
+    eyebrow: string;
+    title: string;
+    body: string;
+    windyHint: string;
+    sunriseLabel: string;
+    sunsetLabel: string;
+    goldenHourLabel: string;
+    blueHourLabel: string;
+    azimuthLabel: string;
+    retryLiveBtn: string;
   };
   admin: {
     gateEyebrow: string;
@@ -173,6 +193,12 @@ export interface UiStrings {
     diagColCloud: string;
     diagColAod: string;
     diagEmpty: string;
+    customSearchesTitle: string;
+    customSearchesSubtitle: string;
+    customSearchesInspectBtn: string;
+    customSearchesClearBtn: string;
+    customSearchesClearDone: string;
+    customSearchesEmpty: string;
   };
   settings: {
     title: string;
@@ -247,6 +273,13 @@ export interface UiStrings {
     peakTag: string;
     targetValidPrefix: string;
     targetUtcLabel: string;
+    proxyCalloutTitle: string;
+    fetchExactLiveBtn: string;
+    fetchingExactLiveBtn: string;
+    singleModelNote: string;
+    compareWithEcmwf: string;
+    compareWithGfs: string;
+    loadingCompanionModel: string;
   };
   workspace: {
     mapTitle: string;
@@ -314,18 +347,25 @@ const EN_STRINGS: UiStrings = {
     adminOpenAria: 'Open administrator sign-in',
     adminConsoleAria: 'Open root administrator console',
     preloadedBadge: 'Preloaded',
+    liveSearchBadge: 'Live',
   },
   source: {
     snapshotLabel: 'Preloaded Snapshot',
     snapshotShort: 'Snapshot',
-    liveLabel: 'Live API',
-    liveShort: 'Live API',
-    cachedLiveLabel: 'Cached Live',
-    cachedLiveShort: 'Cached Live',
+    liveLabel: 'Live Dual-Model',
+    liveShort: 'Live Dual-Model',
+    liveLiteLabel: 'On-Demand Live',
+    liveLiteShort: 'On-Demand Live',
+    cachedLiveLabel: 'Slot Cache',
+    cachedLiveShort: 'Slot Cache',
+    proxyLabel: 'Regional Proxy',
+    proxyShort: 'Proxy',
     generatedPrefix: 'Updated',
     snapshotTooltip: 'Served instantly from scheduled precomputed atmospheric snapshot (0 live API calls).',
-    liveTooltip: 'Computed directly from live Open-Meteo NWP & CAMS aerosol endpoints.',
-    cachedLiveTooltip: 'Served from local session cache of a recent live atmospheric query.',
+    liveTooltip: 'Computed directly from live dual-model Open-Meteo (GFS + ECMWF) & CAMS aerosol endpoints.',
+    liveLiteTooltip: 'Lightweight single-model on-demand forecast computed from live Open-Meteo & CAMS data.',
+    cachedLiveTooltip: 'Served from local slot cache of a recent live atmospheric query.',
+    proxyTooltip: 'Atmospheric cloud and aerosol columns referenced from the nearest preloaded station, paired with exact local solar geometry.',
   },
   rateLimit: {
     disabledTitle: 'Live API fallback paused',
@@ -337,6 +377,18 @@ const EN_STRINGS: UiStrings = {
     retryInPrefix: 'Retry in',
     secondsUnit: 's',
     preloadedHint: 'All preloaded Japan & global observatory cities remain instant with zero quota usage.',
+  },
+  astroFallback: {
+    eyebrow: 'Astronomical Ephemeris Mode',
+    title: 'Exact Local Sunrise / Sunset & Live Windy Clouds Available',
+    body: 'This location is over 120 km from the nearest preloaded station and live weather quota is temporarily paused. Exact local sunrise/sunset clocks, solar azimuth, and interactive Windy cloud layers remain fully available while waiting for live quota.',
+    windyHint: 'Inspect real-time High, Mid, and Low cloud overlays along the solar azimuth ray on the Windy map below.',
+    sunriseLabel: 'Sunrise',
+    sunsetLabel: 'Sunset',
+    goldenHourLabel: 'Golden Hour',
+    blueHourLabel: 'Blue Hour',
+    azimuthLabel: 'Azimuth',
+    retryLiveBtn: 'Retry Live Forecast',
   },
   admin: {
     gateEyebrow: 'Administrator Gate',
@@ -423,6 +475,12 @@ const EN_STRINGS: UiStrings = {
     diagColCloud: 'Cloud Base / Low',
     diagColAod: 'AOD-550',
     diagEmpty: 'No forecast bundle loaded yet. Select a location to inspect event diagnostics.',
+    customSearchesTitle: 'Recent Custom Searches',
+    customSearchesSubtitle: 'Non-preloaded global cities and custom coordinates queried in this browser (up to 20 unique entries).',
+    customSearchesInspectBtn: 'Inspect',
+    customSearchesClearBtn: 'Clear Log',
+    customSearchesClearDone: 'Log cleared',
+    customSearchesEmpty: 'No custom (non-preloaded) cities searched yet. Global searches and map clicks will appear here.',
   },
   settings: {
     title: 'Observatory Settings',
@@ -499,6 +557,13 @@ const EN_STRINGS: UiStrings = {
     peakTag: 'Peak',
     targetValidPrefix: 'Weather valid for',
     targetUtcLabel: 'Forecast hour',
+    proxyCalloutTitle: 'Regional Reference Station',
+    fetchExactLiveBtn: 'Fetch Exact Live Data',
+    fetchingExactLiveBtn: 'Fetching Live Data…',
+    singleModelNote: 'Lightweight single-model forecast',
+    compareWithEcmwf: 'Compare with ECMWF',
+    compareWithGfs: 'Compare with GFS',
+    loadingCompanionModel: 'Loading companion…',
   },
   workspace: {
     mapTitle: 'Interactive Synoptic Cloud & Wind Map',
@@ -624,18 +689,25 @@ const ZH_STRINGS: UiStrings = {
     adminOpenAria: '打开管理员登录入口',
     adminConsoleAria: '打开管理员主控台',
     preloadedBadge: '预载',
+    liveSearchBadge: '实时查询',
   },
   source: {
-    snapshotLabel: '预载快照',
-    snapshotShort: '快照',
-    liveLabel: '实时接口',
-    liveShort: '实时接口',
-    cachedLiveLabel: '实时缓存',
-    cachedLiveShort: '实时缓存',
+    snapshotLabel: '定时预载快照',
+    snapshotShort: '预载快照',
+    liveLabel: '实时双模型',
+    liveShort: '实时双模型',
+    liveLiteLabel: '按需实时',
+    liveLiteShort: '按需实时',
+    cachedLiveLabel: '时段本地缓存',
+    cachedLiveShort: '时段缓存',
+    proxyLabel: '区域参考快照',
+    proxyShort: '参考',
     generatedPrefix: '更新于',
     snapshotTooltip: '直接读取定时预计算的静默气象快照（零实时 API 消耗）。',
-    liveTooltip: '实时拉取 Open-Meteo 数值模式与 CAMS 气溶胶数据计算得出。',
-    cachedLiveTooltip: '命中当前浏览器对近期实时气象请求的本地缓存。',
+    liveTooltip: '实时拉取 Open-Meteo 双数值模式（GFS + ECMWF）与 CAMS 气溶胶数据计算得出。',
+    liveLiteTooltip: '基于单数值模式与 CAMS 气溶胶按需计算的轻量级实时预报。',
+    cachedLiveTooltip: '命中当前时段对近期实时气象请求的本地缓存。',
+    proxyTooltip: '大气云层与气溶胶廓线引用邻近预载站点快照，并结合当前位置精确天文日出日落时刻计算。',
   },
   rateLimit: {
     disabledTitle: '实时查询已暂停',
@@ -647,6 +719,18 @@ const ZH_STRINGS: UiStrings = {
     retryInPrefix: '可重试倒计时',
     secondsUnit: '秒',
     preloadedHint: '所有预载日本与经典观测城市均零配额瞬时加载。',
+  },
+  astroFallback: {
+    eyebrow: '本地天文回退模式',
+    title: '本地精确日出日落时刻与 Windy 实时云图可用',
+    body: '当前地点距最近预载站点超过 120 km，公开实时气象配额暂受限制或处于离线状态。本地精确日出日落时刻、太阳方位角与交互式 Windy 实时云图仍完全可用，等待配额恢复后即可获取完整大气廓线。',
+    windyHint: '可在下方 Windy 地图中沿太阳方位角光路查看高/中/低实时云层分布。',
+    sunriseLabel: '日出',
+    sunsetLabel: '日落',
+    goldenHourLabel: '黄金时刻',
+    blueHourLabel: '蓝调时刻',
+    azimuthLabel: '太阳方位',
+    retryLiveBtn: '重试实时气象',
   },
   admin: {
     gateEyebrow: '管理员认证',
@@ -733,6 +817,12 @@ const ZH_STRINGS: UiStrings = {
     diagColCloud: '云底 / 低云量',
     diagColAod: 'AOD-550',
     diagEmpty: '当前尚未加载预报数据包，请选择一个地点以查看逐时段诊断。',
+    customSearchesTitle: '近期非预载城市查询',
+    customSearchesSubtitle: '本浏览器近期查询的非预载全球城市与自定义坐标（按经纬度去重保留最近 20 条）。',
+    customSearchesInspectBtn: '查看',
+    customSearchesClearBtn: '清空记录',
+    customSearchesClearDone: '记录已清空',
+    customSearchesEmpty: '暂无非预载城市查询记录。搜索全球城市或点击地图自选坐标后将自动显示于此。',
   },
   settings: {
     title: '观测台设置',
@@ -808,6 +898,13 @@ const ZH_STRINGS: UiStrings = {
     peakTag: '峰值',
     targetValidPrefix: '预报对应时刻：',
     targetUtcLabel: '目标预报时刻',
+    proxyCalloutTitle: '邻近预载站点参考',
+    fetchExactLiveBtn: '获取本地实时气象',
+    fetchingExactLiveBtn: '正在获取实时气象…',
+    singleModelNote: '单模式按需轻量预报',
+    compareWithEcmwf: '对比 ECMWF',
+    compareWithGfs: '对比 GFS',
+    loadingCompanionModel: '正在加载对比模式…',
   },
   workspace: {
     mapTitle: '交互式天气云图与风场观测',
@@ -1339,11 +1436,37 @@ export function formatForecastSource(source: ForecastSource, locale: Locale): st
   switch (source) {
     case 'snapshot':
       return t.source.snapshotLabel;
-    case 'live':
-      return t.source.liveLabel;
     case 'cached_live':
       return t.source.cachedLiveLabel;
+    case 'live_lite':
+      return t.source.liveLiteLabel;
+    case 'live':
+      return t.source.liveLabel;
+    case 'regional_proxy':
+      return t.source.proxyLabel;
   }
+}
+
+export function formatProxyStationName(
+  proxy: ProxyReferenceInfo,
+  locale: Locale,
+): string {
+  if (locale === 'zh' && proxy.cityNameZh) {
+    return proxy.cityNameZh;
+  }
+  return proxy.cityName;
+}
+
+export function formatProxyExplanation(
+  proxy: ProxyReferenceInfo,
+  locale: Locale,
+): string {
+  const city = formatProxyStationName(proxy, locale);
+  const km = Math.max(1, Math.round(proxy.distanceKm));
+  if (locale === 'zh') {
+    return `大气云层与气溶胶廓线引用邻近预载站点「${city}」(约 ${km} km)，本地日出日落时刻与太阳方位角已按当前精确坐标独立计算。`;
+  }
+  return `Atmospheric cloud & aerosol columns are sourced from nearby preloaded station ${city} (~${km} km), while local sunrise/sunset clocks and solar azimuth are computed for your exact coordinates.`;
 }
 
 export function formatLocationDisplayName(
