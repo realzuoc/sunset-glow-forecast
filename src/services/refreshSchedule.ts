@@ -117,6 +117,26 @@ export function getActiveRefreshSlot(nowMs = Date.now()): RefreshSlotSpec {
 }
 
 /**
+ * Returns the UTC epoch timestamp (ms) at which the active slot began.
+ * Between 00:00 JST and 00:59 JST this is the previous JST day's
+ * `before_sunset` (15:30 JST) slot.
+ */
+export function getActiveSlotStartMs(nowMs = Date.now()): number {
+  const { year, month, day } = toJstCalendarParts(nowMs);
+  let startMs: number | null = null;
+  for (const slot of REFRESH_SLOTS_JST) {
+    const candidateMs = slotToUtcMs(year, month, day, slot);
+    if (candidateMs <= nowMs) {
+      startMs = candidateMs;
+    }
+  }
+  return (
+    startMs ??
+    slotToUtcMs(year, month, day - 1, REFRESH_SLOTS_JST[REFRESH_SLOTS_JST.length - 1])
+  );
+}
+
+/**
  * Returns the UTC epoch timestamp (ms) of the next scheduled JST refresh slot
  * strictly after `nowMs`.
  */

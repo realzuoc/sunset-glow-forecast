@@ -1,21 +1,30 @@
 name: Update Preloaded Forecasts (5x Daily JST)
 
+# GitHub drops scheduled runs under load, especially at :00 / :30. Primary
+# crons are offset to odd minutes, and each has a backup ~30 min later. Every
+# scheduled run passes through a freshness gate, so a backup does nothing when
+# the live data already covers the active slot.
 on:
   schedule:
-    # 01:00 JST (Late Night)
-    - cron: '0 16 * * *'
-    # 04:30 JST (Before Sunrise)
-    - cron: '30 19 * * *'
-    # 09:00 JST (Morning)
-    - cron: '0 0 * * *'
-    # 13:30 JST (Afternoon)
-    - cron: '30 4 * * *'
-    # 15:30 JST (Before Sunset)
-    - cron: '30 6 * * *'
+    # 01:00 JST slot (Late Night): primary 01:11 JST, backup 01:41 JST
+    - cron: '11 16 * * *'
+    - cron: '41 16 * * *'
+    # 04:30 JST slot (Before Sunrise): primary 04:37 JST, backup 05:07 JST
+    - cron: '37 19 * * *'
+    - cron: '7 20 * * *'
+    # 09:00 JST slot (Morning): primary 09:13 JST, backup 09:43 JST
+    - cron: '13 0 * * *'
+    - cron: '43 0 * * *'
+    # 13:30 JST slot (Afternoon): primary 13:37 JST, backup 14:07 JST
+    - cron: '37 4 * * *'
+    - cron: '7 5 * * *'
+    # 15:30 JST slot (Before Sunset): primary 15:37 JST, backup 16:07 JST
+    - cron: '37 6 * * *'
+    - cron: '7 7 * * *'
   workflow_dispatch:
     inputs:
       cities:
-        description: 'Optional comma-separated city slugs (leave blank for all 28 cities)'
+        description: 'Optional comma-separated city slugs (leave blank for all preloaded cities)'
         required: false
         default: ''
 
@@ -29,7 +38,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  freshness-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check whether live data covers the active slot
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            node scripts/check-freshness.ts --force
+          else
+            node scripts/check-freshness.ts
+          fi
+
   update-and-build:
+    needs: freshness-gate
+    if: needs.freshness-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

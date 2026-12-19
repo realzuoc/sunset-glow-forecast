@@ -32,7 +32,9 @@ import {
 } from '../src/services/refreshSchedule.ts';
 import { fetchLiveCitySnapshotData } from '../src/services/weatherApi.ts';
 
-const DEFAULT_CITY_DELAY_MS = 5_500;
+// ~148 weighted Open-Meteo calls per city; 15 s spacing (≤4 cities/min)
+// stays under the 600 weighted-calls/min free-tier cap.
+const DEFAULT_CITY_DELAY_MS = 15_000;
 const RATE_LIMIT_PAUSE_MS = 65_000;
 const TRANSIENT_ERROR_PAUSE_MS = 8_000;
 const MAX_CITY_RETRIES = 3;
