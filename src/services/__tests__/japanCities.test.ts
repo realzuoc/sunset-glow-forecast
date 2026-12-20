@@ -4,6 +4,7 @@ import {
   getPreloadedCityBySlug,
   searchPreloadedCatalog,
 } from '../japanCities.ts';
+import { PRESET_LOCATIONS } from '../presets.ts';
 
 describe('preloaded city catalog', () => {
   it('contains only the selected Japanese and Chinese cities', () => {
@@ -34,5 +35,21 @@ describe('preloaded city catalog', () => {
     expect(getPreloadedCityBySlug('nanchang')?.country).toBe('China');
     expect(getPreloadedCityBySlug('guangzhou')?.country).toBe('China');
     expect(getPreloadedCityBySlug('shenzhen')?.country).toBe('China');
+  });
+
+  it('shows only the requested cities in the Observatory Presets list', () => {
+    expect(PRESET_LOCATIONS.map((city) => city.slug)).toEqual([
+      'tokyo',
+      'yokohama',
+      'kamakura',
+      'kawaguchiko',
+      'osaka',
+      'fukuoka',
+      'sapporo',
+      'shanghai',
+      'beijing',
+      'guangzhou',
+      'nanchang',
+    ]);
   });
 });

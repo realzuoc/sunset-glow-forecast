@@ -9,18 +9,21 @@ export const DEFAULT_WINDY_API_KEY = 'cPQgKfUHh5uxGmHguCkE11w0DzfS8vgP';
 
 const PRESET_SLUGS = [
   'tokyo',
-  'osaka',
-  'kyoto',
-  'kawaguchiko',
-  'sapporo',
-  'fukuoka',
-  'naha',
+  'yokohama',
   'kamakura',
+  'kawaguchiko',
+  'osaka',
+  'fukuoka',
+  'sapporo',
+  'shanghai',
+  'beijing',
+  'guangzhou',
+  'nanchang',
 ] as const;
 
 /**
- * Japan-first top 8 quick-select sunrise/sunset photography presets pulled
- * directly from the preloaded catalog (Tokyo at index 0 is the default).
+ * Quick-select presets for the selected major cities in Japan and China,
+ * pulled directly from the preloaded catalog (Tokyo at index 0 is the default).
  */
 export const PRESET_LOCATIONS: LocationPoint[] = PRESET_SLUGS.map((slug) => {
   const match = getPreloadedCityBySlug(slug);
