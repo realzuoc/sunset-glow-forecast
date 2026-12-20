@@ -675,7 +675,7 @@ const ZH_STRINGS: UiStrings = {
     locating: '定位中…',
     locateDenied: '未授予位置权限',
     locateUnavailable: '无法获取当前位置',
-    presetsLabel: '经典机位预设',
+    presetsLabel: '城市预设',
     modelLabel: '数值模式',
     gfsLabel: 'GFS 0.25°',
     ecmwfLabel: 'ECMWF IFS',
@@ -718,7 +718,7 @@ const ZH_STRINGS: UiStrings = {
     quotaMessage: '公开访客过去 60 分钟的实时 API 配额已用尽，以保护上游气象接口稳定。',
     retryInPrefix: '可重试倒计时',
     secondsUnit: '秒',
-    preloadedHint: '所有预载日本与经典观测城市均零配额瞬时加载。',
+    preloadedHint: '所有预载日本与预设观测城市均零配额瞬时加载。',
   },
   astroFallback: {
     eyebrow: '本地天文回退模式',
@@ -839,8 +839,8 @@ const ZH_STRINGS: UiStrings = {
     closeLabel: '关闭设置',
   },
   strip: {
-    sectionTitle: '未来 72 小时曙暮光展望',
-    sectionSubtitle: '今明后三天共 6 个日出与日落辐射窗口',
+    sectionTitle: '未来 72 小时朝霞/晚霞情况',
+    sectionSubtitle: '未来三日情况',
     vividnessShort: '鲜艳度',
     probabilityShort: '概率',
     aodShort: 'AOD',
