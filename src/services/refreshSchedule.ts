@@ -21,40 +21,40 @@ export const REFRESH_SLOTS_JST: readonly RefreshSlotSpec[] = [
     jstHour: 0,
     jstMinute: 0,
     jstTimeStr: '00:00 JST',
-    labelEn: 'Midnight (00:00 JST)',
-    labelZh: '午夜刷新 (00:00 JST)',
+    labelEn: 'Midnight',
+    labelZh: '午夜',
   },
   {
     id: 'before_sunrise',
     jstHour: 4,
     jstMinute: 30,
     jstTimeStr: '04:30 JST',
-    labelEn: 'Before Sunrise (04:30 JST)',
-    labelZh: '日出前刷新 (04:30 JST)',
+    labelEn: 'Before Sunrise',
+    labelZh: '日出前',
   },
   {
     id: 'morning',
     jstHour: 9,
     jstMinute: 0,
     jstTimeStr: '09:00 JST',
-    labelEn: 'Morning (09:00 JST)',
-    labelZh: '上午刷新 (09:00 JST)',
+    labelEn: 'Morning',
+    labelZh: '上午',
   },
   {
     id: 'afternoon',
     jstHour: 13,
     jstMinute: 30,
     jstTimeStr: '13:30 JST',
-    labelEn: 'Afternoon (13:30 JST)',
-    labelZh: '午后刷新 (13:30 JST)',
+    labelEn: 'Afternoon',
+    labelZh: '午后',
   },
   {
     id: 'before_sunset',
     jstHour: 15,
     jstMinute: 30,
     jstTimeStr: '15:30 JST',
-    labelEn: 'Before Sunset (15:30 JST)',
-    labelZh: '日落前刷新 (15:30 JST)',
+    labelEn: 'Before Sunset',
+    labelZh: '日落前',
   },
 ] as const;
 
@@ -171,5 +171,5 @@ export function formatRefreshSlotLabel(
   if (!spec) {
     return slotId;
   }
-  return locale === 'zh' ? spec.labelZh : spec.labelEn;
+  return `${spec.jstTimeStr} · ${locale === 'zh' ? spec.labelZh : spec.labelEn}`;
 }

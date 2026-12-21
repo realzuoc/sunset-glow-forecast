@@ -581,7 +581,7 @@ describe('resilient custom-city forecasting, degradation, caching, geocoding & p
     expect(beforeLiveFetch).toHaveBeenCalledTimes(2);
     expect(onLiveFetchComplete).toHaveBeenCalledTimes(2);
 
-    // 4. Remove ECMWF-keyed entries from localStorage & memory cache indirectly by only leaving GFS in localStorage
+    // 4. Restore just one persisted dual-model record after clearing memory.
     const gfsStorageKeys: string[] = [];
     const ecmwfStorageKeys: string[] = [];
     for (let i = 0; i < globalThis.localStorage.length; i++) {
@@ -606,7 +606,7 @@ describe('resilient custom-city forecasting, degradation, caching, geocoding & p
     expect(swappedEcmwf.alternateModelEvents?.[0].model).toBe('gfs');
     expect(fetchCount).toBe(5); // Zero extra network calls
     expect(beforeLiveFetch).toHaveBeenCalledTimes(2);
-    expect(ecmwfStorageKeys.length).toBeGreaterThan(0);
+    expect(ecmwfStorageKeys).toHaveLength(0);
   });
 
   it('falls back to OpenStreetMap Nominatim when Open-Meteo Geocoding fails or returns 0 results', async () => {

@@ -84,7 +84,7 @@ export interface AtmosphericColumn {
 
 export interface SolarEventGeometry {
   dateISO: string; // YYYY-MM-DD in location local time
-  dayIndex: 0 | 1 | 2;
+  dayIndex: 0 | 1 | 2 | 3; // Day 3 is reserved for rollover before the next update.
   kind: EventKind;
   eventTimestampMs: number; // UTC ms of sunset or sunrise
   localTimeStr: string; // HH:mm in location timezone
@@ -360,7 +360,7 @@ export interface FullForecastBundle {
   timezone: string;
   utcOffsetSeconds: number;
   activeModel: WeatherModel;
-  events: EventForecast[]; // 6 events: Today, Tomorrow, Day+2 x Sunrise/Sunset
+  events: EventForecast[]; // Six visible events. The stored bundle can include a fourth day.
   alternateModelEvents?: EventForecast[]; // Optional companion model for GFS vs ECMWF comparison
   source?: ForecastSource;
   snapshotSlotId?: RefreshSlotId;

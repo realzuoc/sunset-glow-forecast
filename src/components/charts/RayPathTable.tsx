@@ -30,15 +30,10 @@ interface ComparisonRow {
   agreement: 'high' | 'moderate' | 'low' | 'single';
 }
 
-function getDayLabel(dayIndex: 0 | 1 | 2, locale: Locale): string {
-  if (locale === 'zh') {
-    if (dayIndex === 0) return '今日';
-    if (dayIndex === 1) return '明日';
-    return '后日';
-  }
-  if (dayIndex === 0) return 'Today';
-  if (dayIndex === 1) return 'Tomorrow';
-  return 'Day +2';
+function getDayLabel(dayIndex: EventForecast['geometry']['dayIndex'], locale: Locale): string {
+  return locale === 'zh'
+    ? ['今日', '明日', '后日', '大后日'][dayIndex]
+    : ['Today', 'Tomorrow', 'Day +2', 'Day +3'][dayIndex];
 }
 
 function getKindLabel(kind: 'sunrise' | 'sunset', locale: Locale): string {

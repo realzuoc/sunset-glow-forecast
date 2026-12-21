@@ -38,18 +38,7 @@ describe('preloaded city catalog', () => {
   });
 
   it('shows only the requested cities in the Observatory Presets list', () => {
-    expect(PRESET_LOCATIONS.map((city) => city.slug)).toEqual([
-      'tokyo',
-      'yokohama',
-      'kamakura',
-      'kawaguchiko',
-      'osaka',
-      'fukuoka',
-      'sapporo',
-      'shanghai',
-      'beijing',
-      'guangzhou',
-      'nanchang',
-    ]);
+    expect(PRESET_LOCATIONS).toEqual(PRELOADED_CITIES);
+    expect(PRESET_LOCATIONS[0].slug).toBe('tokyo');
   });
 });

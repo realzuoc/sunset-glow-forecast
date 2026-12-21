@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Generated at deployment time or restored from the live Pages site.
+/public/data/manifest.json
+/public/data/cities/*.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -4,10 +4,8 @@ import type {
   FullForecastBundle,
   LocationPoint,
   PreloadedCitySnapshot,
-  ProxyReferenceInfo,
   ShootBrief,
   SnapshotManifest,
-  SnapshotManifestCity,
   SolarEventGeometry,
   WeatherModel,
 } from '../engine/types.ts';
@@ -21,29 +19,20 @@ import { buildShootBrief } from '../engine/meteorology.ts';
 import { buildCrossSectionGrid } from '../engine/raytracer.ts';
 import {
   PRELOADED_CITIES,
-  findNearestPreloadedCity,
   getPreloadedCityBySlug,
   haversineDistanceKm,
 } from './japanCities.ts';
-import { getNextRefreshTimestampMs } from './refreshSchedule.ts';
+import { getActiveSlotStartMs, getNextRefreshTimestampMs } from './refreshSchedule.ts';
 
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 const SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_FETCH_TIMEOUT_MS = 8_000;
 const NEAREST_CITY_RADIUS_KM = 18;
 const DEFAULT_PROXY_RADIUS_KM = 120;
-const SLUG_PATTERN = /^[a-z0-9-]+$/;
 
 interface CacheBox<T> {
   savedAtMs: number;
   data: T;
-}
-
-interface NearestStationMatch {
-  slug: string;
-  name: string;
-  nameZh?: string;
-  distanceKm: number;
 }
 
 let manifestCache: CacheBox<SnapshotManifest | null> | null = null;
@@ -89,6 +78,7 @@ async function fetchJsonSoft<T>(url: string): Promise<T | null> {
   try {
     const response = await fetch(url, {
       signal: controller.signal,
+      cache: 'no-cache',
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) return null;
@@ -133,7 +123,7 @@ function isValidCitySnapshot(value: unknown): value is PreloadedCitySnapshot {
   );
 }
 
-function computeIanaUtcOffsetSeconds(
+export function computeIanaUtcOffsetSeconds(
   timezone: string,
   nowMs: number,
 ): number | null {
@@ -237,77 +227,47 @@ function shiftClockLabel(clockLabel: string, deltaMin: number): string {
   return `${nh}:${nm}`;
 }
 
-function isSnapshotFresh(snap: PreloadedCitySnapshot, nowMs: number): boolean {
-  const ageMs = nowMs - snap.generatedAtMs;
-  if (
-    !Number.isFinite(ageMs) ||
-    ageMs > SNAPSHOT_MAX_AGE_MS ||
-    ageMs < -15 * 60 * 1000
-  ) {
-    return false;
-  }
-
-  const todayLocalISO = getTodayDateISOInTimezone(
-    nowMs,
-    snap.timezone,
-    snap.utcOffsetSeconds,
-  );
-
-  return snap.gfsEvents.some(
-    (event) => event?.geometry?.dateISO === todayLocalISO,
-  );
-}
-
-function findNearestManifestCity(
-  cities: readonly SnapshotManifestCity[],
-  lat: number,
-  lon: number,
-  maxRadiusKm: number,
-): { city: SnapshotManifestCity; distanceKm: number } | null {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-
-  let bestCity: SnapshotManifestCity | null = null;
-  let bestDistanceKm = maxRadiusKm;
-
-  for (const city of cities) {
-    if (!Number.isFinite(city.lat) || !Number.isFinite(city.lon)) continue;
-    const distKm = haversineDistanceKm(lat, lon, city.lat, city.lon);
-    if (distKm <= bestDistanceKm) {
-      bestDistanceKm = distKm;
-      bestCity = city;
-    }
-  }
-
-  return bestCity ? { city: bestCity, distanceKm: bestDistanceKm } : null;
-}
-
-function findNearestCatalogStation(
-  lat: number,
-  lon: number,
-  maxRadiusKm: number,
-): NearestStationMatch | null {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || maxRadiusKm <= 0) {
-    return null;
-  }
-
-  let bestMatch: NearestStationMatch | null = null;
-  let bestDistanceKm = maxRadiusKm;
-
-  for (const city of PRELOADED_CITIES) {
-    if (!city.slug) continue;
-    const distKm = haversineDistanceKm(lat, lon, city.lat, city.lon);
-    if (distKm <= bestDistanceKm) {
-      bestDistanceKm = distKm;
-      bestMatch = {
-        slug: city.slug.trim().toLowerCase(),
-        name: city.name,
-        nameZh: city.nameZh,
-        distanceKm: distKm,
+/**
+ * Select by each forecast's real local date, even while yesterday's snapshot
+ * is still on Pages. Keep the fourth day in storage until it enters the outlook.
+ * IDs are relative to the visible window, so both models use the same mapping.
+ */
+export function prepareForecastEvents(
+  events: EventForecast[],
+  location: LocationPoint,
+  timezone: string,
+  utcOffsetSeconds: number,
+  adaptCoordinates: boolean,
+  nowMs = Date.now(),
+): EventForecast[] {
+  const today = getTodayDateISOInTimezone(nowMs, timezone, utcOffsetSeconds);
+  const visible: EventForecast[] = [];
+  for (const dayIndex of [0, 1, 2] as const) {
+    const date = addDaysToDateISO(today, dayIndex);
+    for (const kind of ['sunrise', 'sunset'] as const) {
+      const raw = events.find(
+        (ev) => ev?.geometry?.dateISO === date && ev.geometry.kind === kind,
+      );
+      // Older 3-day snapshots may cover only today and tomorrow at rollover.
+      if (!raw) return visible.slice(0, dayIndex * 2);
+      const event = raw.geometry.dayIndex === dayIndex ? raw : {
+        ...raw,
+        geometry: { ...raw.geometry, dayIndex },
+        id: `day${dayIndex}_${kind}`,
       };
+      if (adaptCoordinates) {
+        visible.push(adaptEventToProxyLocation(
+          event, location.lat, location.lon, utcOffsetSeconds,
+        ));
+      } else {
+        visible.push(event.crossSection?.rhGrid?.length ? event : {
+          ...event,
+          crossSection: buildCrossSectionGrid(event.columns, event.aerosol),
+        });
+      }
     }
   }
-
-  return bestMatch;
+  return visible;
 }
 
 function adaptEventToProxyLocation(
@@ -341,7 +301,7 @@ function adaptEventToProxyLocation(
   });
 
   const crossSection =
-    ev.crossSection && ev.crossSection.rhGrid.length > 0
+    ev.crossSection?.rhGrid?.length
       ? ev.crossSection
       : buildCrossSectionGrid(adaptedColumns, ev.aerosol);
 
@@ -417,11 +377,7 @@ function adaptEventToProxyLocation(
   };
 }
 
-/**
- * Loads `./data/manifest.json` describing all precomputed city snapshots.
- * Cached in memory for 5 minutes; returns `null` gracefully if snapshots have
- * not yet been generated or cannot be fetched.
- */
+/** Revalidate at every slot boundary even if the last request was seconds ago. */
 export async function fetchSnapshotManifest(
   forceReload = false,
 ): Promise<SnapshotManifest | null> {
@@ -431,42 +387,41 @@ export async function fetchSnapshotManifest(
   if (
     !forceReload &&
     manifestCache &&
+    manifestCache.savedAtMs >= getActiveSlotStartMs(nowMs) &&
     nowMs - manifestCache.savedAtMs < SNAPSHOT_MEMORY_TTL_MS
   ) {
     return manifestCache.data;
   }
 
-  if (!forceReload && inFlightManifest) {
-    return inFlightManifest;
-  }
+  if (inFlightManifest) return inFlightManifest;
 
   const task = (async (): Promise<SnapshotManifest | null> => {
-    const raw = await fetchJsonSoft<unknown>('./data/manifest.json');
-    const data = isValidManifest(raw)
-      ? {
-          ...raw,
-          cities: raw.cities.filter((city) =>
-            getPreloadedCityBySlug(city.slug),
-          ),
-        }
-      : null;
-    manifestCache = { savedAtMs: Date.now(), data };
-    return data;
+    const suffix = forceReload ? `?t=${nowMs}` : '';
+    const raw = await fetchJsonSoft<unknown>(`./data/manifest.json${suffix}`);
+    if (!isValidManifest(raw)) return null;
+    return {
+      ...raw,
+      cities: raw.cities.filter((city) =>
+        typeof city?.slug === 'string' && getPreloadedCityBySlug(city.slug),
+      ),
+    };
   })();
 
   inFlightManifest = task;
   try {
-    return await task;
-  } finally {
+    const data = await task;
     if (inFlightManifest === task) {
-      inFlightManifest = null;
+      manifestCache = { savedAtMs: nowMs, data };
     }
+    return data;
+  } finally {
+    if (inFlightManifest === task) inFlightManifest = null;
   }
 }
 
 /**
- * Loads a single precomputed city snapshot JSON (`./data/cities/<slug>.json`).
- * Cached in memory for 5 minutes and deduplicates concurrent requests.
+ * A deployment can land several hours after its slot started. Compare the
+ * individual city's generation time, even when a prior snapshot is in memory.
  */
 export async function loadPreloadedCitySnapshot(
   rawSlug: string,
@@ -474,277 +429,134 @@ export async function loadPreloadedCitySnapshot(
   if (!hasFetchRuntime()) return null;
 
   const slug = rawSlug.trim().toLowerCase();
-  if (!slug || !SLUG_PATTERN.test(slug)) return null;
+  if (!getPreloadedCityBySlug(slug)) return null;
 
   const nowMs = Date.now();
+  const expected = manifestCache?.data?.cities.find((c) => c.slug === slug)?.generatedAtMs;
   const cached = citySnapshotCache.get(slug);
-  if (cached && nowMs - cached.savedAtMs < SNAPSHOT_MEMORY_TTL_MS) {
-    return cached.data;
+  const previous = cached?.data;
+  const slotStart = getActiveSlotStartMs(nowMs);
+  if (previous && previous.generatedAtMs >= (expected ?? 0) && (
+    previous.generatedAtMs >= slotStart ||
+    (cached.savedAtMs >= slotStart && nowMs - cached.savedAtMs < SNAPSHOT_MEMORY_TTL_MS)
+  )) {
+    return previous;
   }
 
   const existing = inFlightCitySnapshots.get(slug);
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
 
   const task = (async (): Promise<PreloadedCitySnapshot | null> => {
+    const url = `./data/cities/${slug}.json`;
+    const versioned = expected && (previous || manifestCache?.data?.version === 2);
     const raw = await fetchJsonSoft<unknown>(
-      `./data/cities/${encodeURIComponent(slug)}.json`,
+      versioned ? `${url}?v=${expected}` : url,
     );
-    const data = isValidCitySnapshot(raw) ? raw : null;
-    citySnapshotCache.set(slug, { savedAtMs: Date.now(), data });
-    return data;
+    if (!isValidCitySnapshot(raw) || raw.slug !== slug) return previous ?? null;
+    return previous && previous.generatedAtMs > raw.generatedAtMs ? previous : raw;
   })();
 
   inFlightCitySnapshots.set(slug, task);
   try {
-    return await task;
-  } finally {
+    const data = await task;
     if (inFlightCitySnapshots.get(slug) === task) {
-      inFlightCitySnapshots.delete(slug);
+      citySnapshotCache.set(slug, { savedAtMs: nowMs, data });
     }
+    return data;
+  } finally {
+    if (inFlightCitySnapshots.get(slug) === task) inFlightCitySnapshots.delete(slug);
   }
 }
 
 /**
- * Attempts to satisfy a forecast request instantaneously from precomputed static
- * JSON snapshots (`./data/cities/<slug>.json`) with zero live Open-Meteo API calls.
- *
- * Resolution priority:
- *  1. Explicit `location.slug`
- *  2. Nearest city in `manifest.cities` within 18 km
- *  3. Nearest city in `PRELOADED_CITIES` within 18 km
- *
- * Returns `null` if no matching snapshot exists or if the snapshot is stale.
+ * Use the selected 15 stations as the allowlist. A saved slug may have been
+ * retired, or refer to a different point. Always match by real distance.
  */
-export async function tryLoadPreloadedForecast(
+async function loadNearestForecast(
   location: LocationPoint,
   activeModel: WeatherModel,
-): Promise<FullForecastBundle | null> {
-  if (!isBrowserRuntime()) return null;
-
-  let candidateSlug = location.slug?.trim().toLowerCase() || null;
-
-  if (!candidateSlug) {
-    const manifest = await fetchSnapshotManifest();
-    if (manifest && manifest.cities.length > 0) {
-      const nearestManifest = findNearestManifestCity(
-        manifest.cities,
-        location.lat,
-        location.lon,
-        NEAREST_CITY_RADIUS_KM,
-      );
-      if (nearestManifest) {
-        candidateSlug = nearestManifest.city.slug.trim().toLowerCase();
-      }
-    }
-
-    if (!candidateSlug) {
-      const nearestCatalog = findNearestPreloadedCity(
-        location.lat,
-        location.lon,
-        NEAREST_CITY_RADIUS_KM,
-      );
-      if (nearestCatalog?.slug) {
-        candidateSlug = nearestCatalog.slug.trim().toLowerCase();
-      }
-    }
-  }
-
-  if (!candidateSlug) return null;
-
-  // If manifest was recently checked and confirmed absent, avoid redundant 404 requests.
-  if (
-    manifestCache &&
-    manifestCache.data === null &&
-    Date.now() - manifestCache.savedAtMs < SNAPSHOT_MEMORY_TTL_MS
-  ) {
-    return null;
-  }
-
-  const snap = await loadPreloadedCitySnapshot(candidateSlug);
-  if (!snap) return null;
-
-  const nowMs = Date.now();
-  if (!isSnapshotFresh(snap, nowMs)) {
-    return null;
-  }
-
-  const hydrateEvents = (list: EventForecast[]): EventForecast[] =>
-    list.map((ev) =>
-      ev.crossSection && ev.crossSection.rhGrid.length > 0
-        ? ev
-        : {
-            ...ev,
-            crossSection: buildCrossSectionGrid(ev.columns, ev.aerosol),
-          },
-    );
-
-  const gfsHydrated = hydrateEvents(snap.gfsEvents);
-  const hasEcmwf =
-    Array.isArray(snap.ecmwfEvents) && snap.ecmwfEvents.length > 0;
-  const ecmwfHydrated =
-    hasEcmwf && snap.ecmwfEvents ? hydrateEvents(snap.ecmwfEvents) : undefined;
-
-  const events =
-    activeModel === 'gfs'
-      ? gfsHydrated
-      : ecmwfHydrated ?? gfsHydrated;
-  const alternateModelEvents =
-    activeModel === 'gfs'
-      ? ecmwfHydrated
-      : ecmwfHydrated
-        ? gfsHydrated
-        : undefined;
-
-  const nextScheduledUpdateMs =
-    typeof snap.nextScheduledUpdateMs === 'number' &&
-    Number.isFinite(snap.nextScheduledUpdateMs) &&
-    snap.nextScheduledUpdateMs > nowMs
-      ? snap.nextScheduledUpdateMs
-      : getNextRefreshTimestampMs(nowMs);
-
-  return {
-    location: {
-      ...snap.location,
-      ...location,
-      slug: snap.slug,
-      timezone: snap.timezone,
-      elevationM: location.elevationM ?? snap.location.elevationM,
-      isPreloaded: true,
-    },
-    generatedAtMs: snap.generatedAtMs,
-    timezone: snap.timezone,
-    utcOffsetSeconds: snap.utcOffsetSeconds,
-    activeModel,
-    events,
-    alternateModelEvents,
-    source: 'snapshot',
-    snapshotSlotId: snap.slotId,
-    snapshotSlug: snap.slug,
-    nextScheduledUpdateMs,
-  };
-}
-
-/**
- * Loads the nearest preloaded city's snapshot within `maxRadiusKm` (default 120 km)
- * as a regional atmospheric proxy when live Open-Meteo fetching is rate-limited,
- * offline, or unavailable. Rehydrates cross-sections and recomputes exact local
- * solar event timestamps, azimuths, timeline clock labels, and shoot briefs for
- * the user's exact coordinates.
- */
-export async function tryLoadRegionalProxyForecast(
-  location: LocationPoint,
-  activeModel: WeatherModel,
-  maxRadiusKm = DEFAULT_PROXY_RADIUS_KM,
+  maxRadiusKm: number,
+  regionalProxy: boolean,
 ): Promise<FullForecastBundle | null> {
   if (
     !hasFetchRuntime() ||
     !Number.isFinite(location.lat) ||
     !Number.isFinite(location.lon) ||
     maxRadiusKm <= 0
-  ) {
-    return null;
+  ) return null;
+
+  const candidates = PRELOADED_CITIES.map((city) => ({
+    city,
+    distanceKm: haversineDistanceKm(location.lat, location.lon, city.lat, city.lon),
+  })).filter(({ distanceKm }) => distanceKm <= maxRadiusKm)
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+
+  if (!candidates.length) return null;
+  await fetchSnapshotManifest();
+
+  for (const { city, distanceKm } of candidates) {
+    if (!city.slug) continue;
+    const snap = await loadPreloadedCitySnapshot(city.slug);
+    if (!snap) continue;
+    const nowMs = Date.now();
+    const ageMs = nowMs - snap.generatedAtMs;
+    if (ageMs > SNAPSHOT_MAX_AGE_MS || ageMs < -15 * 60_000) continue;
+
+    const timezone = location.timezone || snap.timezone;
+    const utcOffsetSeconds = computeIanaUtcOffsetSeconds(timezone, nowMs)
+      ?? snap.utcOffsetSeconds;
+    const adapt = distanceKm > 0 || utcOffsetSeconds !== snap.utcOffsetSeconds;
+    const prepare = (events: EventForecast[] | undefined) =>
+      prepareForecastEvents(events ?? [], location, timezone, utcOffsetSeconds, adapt, nowMs);
+    const events = prepare(activeModel === 'gfs' ? snap.gfsEvents : snap.ecmwfEvents);
+    if (!events.length) continue;
+    const alternate = prepare(activeModel === 'gfs' ? snap.ecmwfEvents : snap.gfsEvents);
+
+    return {
+      location: {
+        ...location,
+        timezone,
+        elevationM: location.elevationM ?? snap.location.elevationM,
+        isPreloaded: !regionalProxy,
+        slug: regionalProxy ? undefined : city.slug,
+      },
+      generatedAtMs: snap.generatedAtMs,
+      timezone,
+      utcOffsetSeconds,
+      activeModel,
+      events,
+      alternateModelEvents: alternate.length ? alternate : undefined,
+      source: regionalProxy ? 'regional_proxy' : 'snapshot',
+      proxyReference: regionalProxy ? {
+        slug: city.slug,
+        cityName: city.name,
+        cityNameZh: city.nameZh,
+        distanceKm: Math.max(1, Math.round(distanceKm)),
+      } : undefined,
+      snapshotSlotId: snap.slotId,
+      snapshotSlug: city.slug,
+      nextScheduledUpdateMs: getNextRefreshTimestampMs(nowMs),
+    };
   }
+  return null;
+}
 
-  const targetLat = clamp(location.lat, -89.9, 89.9);
-  const targetLon = normalizeLongitude(location.lon);
+/** Reuse a preloaded forecast within 18 km without any live weather calls. */
+export async function tryLoadPreloadedForecast(
+  location: LocationPoint,
+  activeModel: WeatherModel,
+): Promise<FullForecastBundle | null> {
+  if (!isBrowserRuntime()) return null;
+  return loadNearestForecast(location, activeModel, NEAREST_CITY_RADIUS_KM, false);
+}
 
-  let nearest: NearestStationMatch | null = null;
-  const manifest = await fetchSnapshotManifest();
-  if (manifest && manifest.cities.length > 0) {
-    const manifestMatch = findNearestManifestCity(
-      manifest.cities,
-      targetLat,
-      targetLon,
-      maxRadiusKm,
-    );
-    if (manifestMatch) {
-      const slug = manifestMatch.city.slug.trim().toLowerCase();
-      const catalogFallback = getPreloadedCityBySlug(slug);
-      nearest = {
-        slug,
-        name: manifestMatch.city.name || catalogFallback?.name || slug,
-        nameZh: manifestMatch.city.nameZh ?? catalogFallback?.nameZh,
-        distanceKm: manifestMatch.distanceKm,
-      };
-    }
-  } else {
-    nearest = findNearestCatalogStation(targetLat, targetLon, maxRadiusKm);
-  }
-
-  if (!nearest) return null;
-
-  const snap = await loadPreloadedCitySnapshot(nearest.slug);
-  if (!snap) return null;
-
-  const nowMs = Date.now();
-  if (!isSnapshotFresh(snap, nowMs)) {
-    return null;
-  }
-
-  const locationTzOffset = location.timezone
-    ? computeIanaUtcOffsetSeconds(location.timezone, nowMs)
-    : null;
-  const effectiveTimezone = location.timezone || snap.timezone;
-  const effectiveUtcOffset =
-    locationTzOffset !== null ? locationTzOffset : snap.utcOffsetSeconds;
-
-  const adaptEvents = (list: EventForecast[]): EventForecast[] =>
-    list.map((ev) =>
-      adaptEventToProxyLocation(ev, targetLat, targetLon, effectiveUtcOffset),
-    );
-
-  const gfsAdapted = adaptEvents(snap.gfsEvents);
-  const hasEcmwf =
-    Array.isArray(snap.ecmwfEvents) && snap.ecmwfEvents.length > 0;
-  const ecmwfAdapted =
-    hasEcmwf && snap.ecmwfEvents ? adaptEvents(snap.ecmwfEvents) : undefined;
-
-  const events =
-    activeModel === 'gfs' ? gfsAdapted : ecmwfAdapted ?? gfsAdapted;
-  const alternateModelEvents =
-    activeModel === 'gfs'
-      ? ecmwfAdapted
-      : ecmwfAdapted
-        ? gfsAdapted
-        : undefined;
-
-  const nextScheduledUpdateMs =
-    typeof snap.nextScheduledUpdateMs === 'number' &&
-    Number.isFinite(snap.nextScheduledUpdateMs) &&
-    snap.nextScheduledUpdateMs > nowMs
-      ? snap.nextScheduledUpdateMs
-      : getNextRefreshTimestampMs(nowMs);
-
-  const proxyReference: ProxyReferenceInfo = {
-    slug: snap.slug,
-    cityName: nearest.name || snap.location.name,
-    cityNameZh: nearest.nameZh ?? snap.location.nameZh,
-    distanceKm: Math.max(1, Math.round(nearest.distanceKm)),
-  };
-
-  return {
-    location: {
-      ...location,
-      lat: location.lat,
-      lon: location.lon,
-      timezone: effectiveTimezone,
-      elevationM: location.elevationM ?? snap.location.elevationM,
-      isPreloaded: false,
-    },
-    generatedAtMs: snap.generatedAtMs,
-    timezone: effectiveTimezone,
-    utcOffsetSeconds: effectiveUtcOffset,
-    activeModel,
-    events,
-    alternateModelEvents,
-    source: 'regional_proxy',
-    proxyReference,
-    snapshotSlotId: snap.slotId,
-    snapshotSlug: snap.slug,
-    nextScheduledUpdateMs,
-  };
+/** Wider, explicitly labeled atmospheric proxy only when live data is unavailable. */
+export async function tryLoadRegionalProxyForecast(
+  location: LocationPoint,
+  activeModel: WeatherModel,
+  maxRadiusKm = DEFAULT_PROXY_RADIUS_KM,
+): Promise<FullForecastBundle | null> {
+  return loadNearestForecast(location, activeModel, maxRadiusKm, true);
 }
 
 /**

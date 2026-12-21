@@ -23,7 +23,6 @@ import type {
   Locale,
   LocationPoint,
   PublicAccessPolicy,
-  RefreshSlotId,
   SnapshotManifest,
 } from '../engine/types';
 import {
@@ -49,6 +48,11 @@ import type {
   LiveApiUsageStats,
 } from '../services/accessControl';
 import { DEFAULT_WINDY_API_KEY } from '../services/presets';
+import {
+  getNextRefreshTimestampMs,
+  JST_OFFSET_MS,
+  REFRESH_SLOTS_JST,
+} from '../services/refreshSchedule';
 
 export interface AdminConsoleModalProps {
   open: boolean;
@@ -73,26 +77,8 @@ export interface AdminConsoleModalProps {
 
 type AdminTabId = 'overview' | 'limits' | 'keys' | 'diagnostics';
 
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const WORKFLOW_URL =
   'https://github.com/realzuoc/sunset-glow-forecast/actions/workflows/update-forecasts.yml';
-
-interface JstScheduleWindow {
-  slotId: RefreshSlotId;
-  timeJst: string;
-  hour: number;
-  minute: number;
-  labelEn: string;
-  labelZh: string;
-}
-
-const JST_SCHEDULE_WINDOWS: readonly JstScheduleWindow[] = [
-  { slotId: 'midnight', timeJst: '00:00', hour: 0, minute: 0, labelEn: 'Midnight', labelZh: '午夜档' },
-  { slotId: 'before_sunrise', timeJst: '04:30', hour: 4, minute: 30, labelEn: 'Pre-Sunrise', labelZh: '日出前' },
-  { slotId: 'morning', timeJst: '09:00', hour: 9, minute: 0, labelEn: 'Morning', labelZh: '上午档' },
-  { slotId: 'afternoon', timeJst: '13:30', hour: 13, minute: 30, labelEn: 'Afternoon', labelZh: '午后档' },
-  { slotId: 'before_sunset', timeJst: '15:30', hour: 15, minute: 30, labelEn: 'Pre-Sunset', labelZh: '日落前' },
-] as const;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -106,25 +92,6 @@ function formatUtcTimestamp(ms: number): string {
 function formatJstTimestamp(ms: number): string {
   const d = new Date(ms + JST_OFFSET_MS);
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} JST`;
-}
-
-function computeNextJstRefreshMs(nowMs: number, manifest: SnapshotManifest | null): number {
-  if (manifest && manifest.nextScheduledUpdateMs > nowMs) {
-    return manifest.nextScheduledUpdateMs;
-  }
-  const jstNow = new Date(nowMs + JST_OFFSET_MS);
-  const y = jstNow.getUTCFullYear();
-  const m = jstNow.getUTCMonth();
-  const day = jstNow.getUTCDate();
-
-  for (const win of JST_SCHEDULE_WINDOWS) {
-    const candidateUtcMs = Date.UTC(y, m, day, win.hour, win.minute) - JST_OFFSET_MS;
-    if (candidateUtcMs > nowMs) {
-      return candidateUtcMs;
-    }
-  }
-  const first = JST_SCHEDULE_WINDOWS[0];
-  return Date.UTC(y, m, day + 1, first.hour, first.minute) - JST_OFFSET_MS;
 }
 
 function formatCountdown(targetMs: number, nowMs: number, locale: Locale, imminentLabel: string): string {
@@ -389,7 +356,7 @@ function AdminRootConsole({
       c.timezone === 'Asia/Tokyo',
   ).length;
   const globalCount = Math.max(0, cities.length - japanCount);
-  const nextRefreshMs = computeNextJstRefreshMs(nowMs, manifest);
+  const nextRefreshMs = getNextRefreshTimestampMs(nowMs);
   const countdownText = formatCountdown(nextRefreshMs, nowMs, locale, t.admin.countdownNow);
   const activeLocName = formatLocationDisplayName(location, locale);
 
@@ -612,14 +579,14 @@ function AdminRootConsole({
               <p className="admin-block-desc">{t.admin.scheduleSubtitle}</p>
 
               <div className="admin-schedule-grid">
-                {JST_SCHEDULE_WINDOWS.map((win) => {
-                  const isLatest = manifest?.slotId === win.slotId;
+                {REFRESH_SLOTS_JST.map((win) => {
+                  const isLatest = manifest?.slotId === win.id;
                   return (
                     <div
-                      key={win.slotId}
+                      key={win.id}
                       className={`admin-schedule-slot${isLatest ? ' admin-schedule-slot--active' : ''}`}
                     >
-                      <div className="admin-schedule-time">{win.timeJst}</div>
+                      <div className="admin-schedule-time">{win.jstTimeStr.slice(0, 5)}</div>
                       <div className="admin-schedule-name">
                         {locale === 'zh' ? win.labelZh : win.labelEn}
                       </div>

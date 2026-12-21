@@ -378,7 +378,7 @@ export function computeSolarEvent(
   lat: number,
   lon: number,
   dateISO: string,
-  dayIndex: 0 | 1 | 2,
+  dayIndex: SolarEventGeometry['dayIndex'],
   kind: EventKind,
   utcOffsetSeconds: number,
 ): SolarEventGeometry {

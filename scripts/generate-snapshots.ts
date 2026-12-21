@@ -8,7 +8,7 @@
  *   node scripts/generate-snapshots.ts --delay-ms=4000
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -21,28 +21,30 @@ import type {
   LocationPoint,
   PreloadedCitySnapshot,
   PressureSample,
-  SnapshotManifest,
-  SnapshotManifestCity,
 } from '../src/engine/types.ts';
 import { PRELOADED_CITIES } from '../src/services/japanCities.ts';
+import { getActiveRefreshSlot } from '../src/services/refreshSchedule.ts';
+import { BatchRateLimitError, fetchLiveCitySnapshotData } from '../src/services/weatherApi.ts';
 import {
-  getActiveRefreshSlot,
-  getNextRefreshTimestampMs,
-  REFRESH_SCHEDULE_JST_STRINGS,
-} from '../src/services/refreshSchedule.ts';
-import { fetchLiveCitySnapshotData } from '../src/services/weatherApi.ts';
+  createManifest,
+  inActiveSlot,
+  isUsableSnapshot,
+  loadSnapshots,
+  SNAPSHOT_VERSION,
+} from './snapshot-state.ts';
 
-// ~148 weighted Open-Meteo calls per city; 15 s spacing (≤4 cities/min)
-// stays under the 600 weighted-calls/min free-tier cap.
+// ~113 weighted free-tier calls per city. Leave room for occasional retries.
 const DEFAULT_CITY_DELAY_MS = 15_000;
-const RATE_LIMIT_PAUSE_MS = 65_000;
-const TRANSIENT_ERROR_PAUSE_MS = 8_000;
-const MAX_CITY_RETRIES = 3;
+// Allow the last city to finish and the app to build within the 30 min CI timeout.
+const MAX_BATCH_MS = 20 * 60_000;
 
 interface CliOptions {
   citiesFilter: string[] | null;
   delayMs: number;
   showHelp: boolean;
+  publish: boolean;
+  onlyStale: boolean;
+  restore: boolean;
 }
 
 interface CityRunResult {
@@ -91,7 +93,14 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
-  return { citiesFilter, delayMs, showHelp };
+  return {
+    citiesFilter,
+    delayMs,
+    showHelp,
+    publish: argv.includes('--publish'),
+    onlyStale: argv.includes('--only-stale'),
+    restore: argv.includes('--restore'),
+  };
 }
 
 function printUsage(): void {
@@ -108,6 +117,9 @@ function printUsage(): void {
       'Options:',
       '  --cities=<slug1,slug2>   Only generate snapshots for listed slugs',
       `  --delay-ms=<ms>          Pause between cities (default: ${DEFAULT_CITY_DELAY_MS})`,
+      '  --restore                Download all published files without weather requests',
+      '  --publish                Seed from Pages and require a complete set for CI',
+      '  --only-stale             Keep cities already refreshed in this JST window',
       '  -h, --help               Show this help message',
       '',
       `Available slugs (${PRELOADED_CITIES.length}):`,
@@ -320,89 +332,6 @@ function findSunsetVividness(
   return match ? roundTo(match.vividnessIndex, 3) : undefined;
 }
 
-function isRateLimitError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('429') || msg.toLowerCase().includes('rate limit');
-}
-
-async function fetchCityWithRetries(
-  city: LocationPoint,
-): Promise<PreloadedCitySnapshot> {
-  let lastError: unknown = new Error('Unknown snapshot fetch failure');
-
-  for (let attempt = 0; attempt <= MAX_CITY_RETRIES; attempt++) {
-    try {
-      return await fetchLiveCitySnapshotData(city);
-    } catch (err) {
-      lastError = err;
-      if (attempt >= MAX_CITY_RETRIES) {
-        break;
-      }
-
-      const rateLimited = isRateLimitError(err);
-      const pauseMs = rateLimited
-        ? RATE_LIMIT_PAUSE_MS
-        : TRANSIENT_ERROR_PAUSE_MS * (attempt + 1);
-      const label = rateLimited ? 'HTTP 429 rate limit' : 'transient error';
-      const detail = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `  [retry ${attempt + 1}/${MAX_CITY_RETRIES}] ${city.slug ?? city.name} hit ${label} (${detail}); waiting ${Math.round(pauseMs / 1000)}s...`,
-      );
-      await sleep(pauseMs);
-    }
-  }
-
-  throw lastError;
-}
-
-async function readExistingManifest(
-  manifestPath: string,
-): Promise<SnapshotManifest | null> {
-  try {
-    const raw = await readFile(manifestPath, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<SnapshotManifest>;
-    if (parsed && Array.isArray(parsed.cities)) {
-      return parsed as SnapshotManifest;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeManifestAtomic(
-  manifestPath: string,
-  manifestCityBySlug: ReadonlyMap<string, SnapshotManifestCity>,
-  timestampMs: number,
-): Promise<SnapshotManifest> {
-  // Order manifest cities canonically according to PRELOADED_CITIES.
-  const orderedManifestCities: SnapshotManifestCity[] = [];
-  for (const catalogCity of PRELOADED_CITIES) {
-    if (!catalogCity.slug) continue;
-    const entry = manifestCityBySlug.get(catalogCity.slug);
-    if (entry) {
-      orderedManifestCities.push(entry);
-    }
-  }
-
-  const activeSlot = getActiveRefreshSlot(timestampMs);
-  const nextScheduledUpdateMs = getNextRefreshTimestampMs(timestampMs);
-
-  const manifest: SnapshotManifest = {
-    version: 1,
-    generatedAtMs: timestampMs,
-    slotId: activeSlot.id,
-    nextScheduledUpdateMs,
-    scheduleJst: REFRESH_SCHEDULE_JST_STRINGS,
-    cities: orderedManifestCities,
-  };
-
-  const tmpPath = `${manifestPath}.tmp`;
-  await writeFile(tmpPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  await rename(tmpPath, manifestPath);
-  return manifest;
-}
-
 function formatScore(value: number | undefined): string {
   return typeof value === 'number' && Number.isFinite(value)
     ? value.toFixed(2)
@@ -477,18 +406,21 @@ function printSummaryTable(
   console.log(divider);
 }
 
-async function main(): Promise<void> {
-  process.env.SNAPSHOT_BATCH_MODE = '1';
+async function generateCitySnapshot(city: LocationPoint): Promise<PreloadedCitySnapshot> {
+  return compactCitySnapshot(await fetchLiveCitySnapshotData(city));
+}
 
-  const options = parseCliArgs(process.argv.slice(2));
+export async function generateSnapshots(
+  argv: readonly string[],
+  dataDir: string,
+  generateCity = generateCitySnapshot,
+): Promise<void> {
+  const options = parseCliArgs(argv);
   if (options.showHelp) {
     printUsage();
     return;
   }
 
-  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const projectRoot = path.resolve(scriptDir, '..');
-  const dataDir = path.join(projectRoot, 'public', 'data');
   const citiesDir = path.join(dataDir, 'cities');
   const manifestPath = path.join(dataDir, 'manifest.json');
 
@@ -502,43 +434,40 @@ async function main(): Promise<void> {
     );
     const unknown = options.citiesFilter.filter((s) => !knownSlugs.has(s));
     if (unknown.length > 0) {
-      console.error(`Unknown city slug(s): ${unknown.join(', ')}`);
-      process.exitCode = 1;
-      return;
+      throw new Error(`Unknown city slug(s): ${unknown.join(', ')}`);
     }
     targetCities = PRELOADED_CITIES.filter(
       (c) => c.slug && filterSet.has(c.slug),
     );
   }
 
-  await mkdir(citiesDir, { recursive: true });
-
+  const usePublishedData = options.publish || options.restore;
+  const snapshots = await loadSnapshots(dataDir, usePublishedData);
   const runStartMs = Date.now();
-  const activeSlotStart = getActiveRefreshSlot(runStartMs);
-  console.log(
-    `[generate-snapshots] Starting ${targetCities.length} city snapshots for slot "${activeSlotStart.id}" (${activeSlotStart.labelEn}), delay=${options.delayMs}ms...`,
-  );
-
-  const existingManifest = await readExistingManifest(manifestPath);
-  const manifestCityBySlug = new Map<string, SnapshotManifestCity>();
-  const preloadedCitySlugs = new Set(
-    PRELOADED_CITIES.map((city) => city.slug).filter(
-      (slug): slug is string => Boolean(slug),
-    ),
-  );
-  if (existingManifest) {
-    for (const existing of existingManifest.cities) {
-      if (preloadedCitySlugs.has(existing.slug)) {
-        manifestCityBySlug.set(existing.slug, existing);
-      }
-    }
+  if (options.restore) {
+    targetCities = [];
+  } else if (options.onlyStale) {
+    targetCities = targetCities.filter((city) => {
+      const snap = snapshots.get(city.slug!);
+      return snap?.version !== SNAPSHOT_VERSION || !inActiveSlot(snap, runStartMs);
+    });
   }
 
-  const results: CityRunResult[] = [];
+  const slot = getActiveRefreshSlot(runStartMs);
+  console.log(
+    `[generate-snapshots] ${snapshots.size} reusable files, ${targetCities.length} cities to refresh for ${slot.id} (${slot.jstTimeStr}), delay=${options.delayMs}ms`,
+  );
 
+  const results: CityRunResult[] = [];
+  let deferred = false;
   for (let i = 0; i < targetCities.length; i++) {
+    if (Date.now() - runStartMs >= MAX_BATCH_MS) {
+      console.warn('::warning::Batch time limit reached. Remaining cities will be retried at the next check.');
+      deferred = true;
+      break;
+    }
     const city = targetCities[i];
-    const slug = city.slug ?? city.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const slug = city.slug!;
     const cityStartMs = Date.now();
 
     console.log(
@@ -546,41 +475,21 @@ async function main(): Promise<void> {
     );
 
     try {
-      const rawSnapshot = await fetchCityWithRetries(city);
-      const compact = compactCitySnapshot(rawSnapshot);
-      const jsonStr = JSON.stringify(compact);
-      const outPath = path.join(citiesDir, `${slug}.json`);
-      await writeFile(outPath, jsonStr, 'utf8');
-
-      const sizeBytes = Buffer.byteLength(jsonStr, 'utf8');
+      // weatherApi handles bounded request retries. Never repeat a whole city here.
+      const compact = await generateCity(city);
+      if (!isUsableSnapshot(compact, city, Date.now()) || compact.version !== SNAPSHOT_VERSION) {
+        throw new Error('New snapshot is incomplete or has invalid dates');
+      }
+      snapshots.set(slug, compact);
+      const sizeBytes = Buffer.byteLength(JSON.stringify(compact), 'utf8');
       const todayGfs = findSunsetVividness(compact.gfsEvents, 0);
       const todayEcmwf = findSunsetVividness(compact.ecmwfEvents, 0);
       const tomorrowGfs = findSunsetVividness(compact.gfsEvents, 1);
       const tomorrowEcmwf = findSunsetVividness(compact.ecmwfEvents, 1);
 
-      manifestCityBySlug.set(slug, {
-        slug,
-        name: city.name,
-        nameZh: city.nameZh,
-        nameJa: city.nameJa,
-        region: city.region,
-        country: city.country,
-        lat: city.lat,
-        lon: city.lon,
-        elevationM: compact.location.elevationM ?? city.elevationM,
-        timezone: compact.timezone,
-        generatedAtMs: compact.generatedAtMs,
-        slotId: compact.slotId,
-        todaySunsetVividness: todayGfs,
-        tomorrowSunsetVividness: tomorrowGfs,
-      });
-
-      // Persist manifest.json incrementally after every city so partial runs are always safely saved.
-      await writeManifestAtomic(manifestPath, manifestCityBySlug, Date.now());
-
       const elapsedMs = Date.now() - cityStartMs;
       console.log(
-        `  -> saved ${slug}.json (${(sizeBytes / 1024).toFixed(1)} KB, ${(elapsedMs / 1000).toFixed(1)}s) | D0 Sunset: GFS ${formatScore(todayGfs)} / EC ${formatScore(todayEcmwf)} | D1 Sunset: GFS ${formatScore(tomorrowGfs)}`,
+        `  -> generated ${slug}.json (${(sizeBytes / 1024).toFixed(1)} KB, ${(elapsedMs / 1000).toFixed(1)}s) | D0 Sunset: GFS ${formatScore(todayGfs)} / EC ${formatScore(todayEcmwf)} | D1 Sunset: GFS ${formatScore(tomorrowGfs)}`,
       );
 
       results.push({
@@ -606,6 +515,13 @@ async function main(): Promise<void> {
         elapsedMs,
         error: errorMsg,
       });
+      if (err instanceof BatchRateLimitError) {
+        console.warn(
+          `::warning::Open-Meteo requested ${Math.ceil(err.retryAfterMs / 1000)}s of backoff. Stopping this batch and retaining published files.`,
+        );
+        deferred = true;
+        break;
+      }
     }
 
     if (i < targetCities.length - 1 && options.delayMs > 0) {
@@ -614,19 +530,41 @@ async function main(): Promise<void> {
   }
 
   const finishedAtMs = Date.now();
-  const activeSlotEnd = getActiveRefreshSlot(finishedAtMs);
-  await writeManifestAtomic(manifestPath, manifestCityBySlug, finishedAtMs);
-
-  printSummaryTable(results, activeSlotEnd.labelEn, finishedAtMs - runStartMs);
-
-  const failedCount = results.filter((r) => !r.ok).length;
-  if (failedCount === results.length || (options.citiesFilter && failedCount > 0)) {
-    process.exitCode = 1;
-  } else if (failedCount > 0) {
-    console.warn(
-      `[generate-snapshots] Warning: ${failedCount} city snapshot(s) failed; retained previous manifest entries if available.`,
-    );
+  if (results.length) printSummaryTable(results, slot.labelEn, finishedAtMs - runStartMs);
+  const succeeded = results.filter((result) => result.ok).length;
+  const pending = targetCities.length - succeeded;
+  if (pending > 0) {
+    if (!options.onlyStale || (!deferred && !succeeded)) {
+      throw new Error(`Could not refresh ${pending} requested cities. Keeping the existing deployment.`);
+    }
+    console.warn(`::warning::${pending} cities still need a refresh. The next scheduled check will retry them.`);
   }
+
+  // Stage the entire Pages artifact only after validating every city, including
+  // older files retained during an outage or a targeted manual refresh.
+  const manifest = createManifest(snapshots, finishedAtMs, usePublishedData);
+  // If the manifest was missing but every file was fresh, publish a repaired
+  // manifest. Only suppress a scheduled deployment when nothing could refresh.
+  const publish = process.env.GITHUB_EVENT_NAME !== 'schedule' || succeeded > 0 || pending === 0;
+  if (options.publish && process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `publish=${publish}\n`);
+  }
+  if (options.publish && !publish) {
+    console.log('[generate-snapshots] No new files. Leaving the current deployment intact.');
+    return;
+  }
+  await mkdir(citiesDir, { recursive: true });
+  for (const { slug } of manifest.cities) {
+    const outPath = path.join(citiesDir, `${slug}.json`);
+    await writeFile(`${outPath}.tmp`, JSON.stringify(snapshots.get(slug)), 'utf8');
+    await rename(`${outPath}.tmp`, outPath);
+  }
+  await writeFile(`${manifestPath}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  await rename(`${manifestPath}.tmp`, manifestPath);
+  console.log(`[generate-snapshots] Staged ${manifest.cities.length} verified city files and manifest.`);
 }
 
-await main();
+if (import.meta.main) {
+  const dataDir = fileURLToPath(new URL('../public/data/', import.meta.url));
+  await generateSnapshots(process.argv.slice(2), dataDir);
+}

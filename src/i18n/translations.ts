@@ -6,7 +6,7 @@ import type {
   Locale,
   OpticalPhenomenonId,
   ProxyReferenceInfo,
-  RefreshSlotId,
+  SolarEventGeometry,
   UncertaintyLevel,
   VividnessTier,
 } from '../engine/types';
@@ -364,7 +364,7 @@ const EN_STRINGS: UiStrings = {
     snapshotTooltip: 'Served instantly from scheduled precomputed atmospheric snapshot (0 live API calls).',
     liveTooltip: 'Computed directly from live dual-model Open-Meteo (GFS + ECMWF) & CAMS aerosol endpoints.',
     liveLiteTooltip: 'Lightweight single-model on-demand forecast computed from live Open-Meteo & CAMS data.',
-    cachedLiveTooltip: 'Served from local slot cache of a recent live atmospheric query.',
+    cachedLiveTooltip: 'Weather saved in this browser for this location or a point within 10 km, until the next scheduled refresh.',
     proxyTooltip: 'Atmospheric cloud and aerosol columns referenced from the nearest preloaded station, paired with exact local solar geometry.',
   },
   rateLimit: {
@@ -376,7 +376,7 @@ const EN_STRINGS: UiStrings = {
     quotaMessage: 'Public rolling-hour live API quota has been reached to protect upstream weather services.',
     retryInPrefix: 'Retry in',
     secondsUnit: 's',
-    preloadedHint: 'All preloaded Japan & global observatory cities remain instant with zero quota usage.',
+    preloadedHint: 'The 15 preloaded cities in Japan and China use no live quota.',
   },
   astroFallback: {
     eyebrow: 'Astronomical Ephemeris Mode',
@@ -706,7 +706,7 @@ const ZH_STRINGS: UiStrings = {
     snapshotTooltip: '直接读取定时预计算的静默气象快照（零实时 API 消耗）。',
     liveTooltip: '实时拉取 Open-Meteo 双数值模式（GFS + ECMWF）与 CAMS 气溶胶数据计算得出。',
     liveLiteTooltip: '基于单数值模式与 CAMS 气溶胶按需计算的轻量级实时预报。',
-    cachedLiveTooltip: '命中当前时段对近期实时气象请求的本地缓存。',
+    cachedLiveTooltip: '使用本浏览器保存的当前位置或 10 公里内的天气数据，有效至下一次定时刷新。',
     proxyTooltip: '大气云层与气溶胶廓线引用邻近预载站点快照，并结合当前位置精确天文日出日落时刻计算。',
   },
   rateLimit: {
@@ -718,7 +718,7 @@ const ZH_STRINGS: UiStrings = {
     quotaMessage: '公开访客过去 60 分钟的实时 API 配额已用尽，以保护上游气象接口稳定。',
     retryInPrefix: '可重试倒计时',
     secondsUnit: '秒',
-    preloadedHint: '所有预载日本与预设观测城市均零配额瞬时加载。',
+    preloadedHint: '日本和中国的 15 个预载城市均不占用实时查询配额。',
   },
   astroFallback: {
     eyebrow: '本地天文回退模式',
@@ -1376,7 +1376,7 @@ const EN_MONTHS = [
   'Dec',
 ] as const;
 
-export function formatDayLabel(dayIndex: 0 | 1 | 2, dateISO: string, locale: Locale): string {
+export function formatDayLabel(dayIndex: SolarEventGeometry['dayIndex'], dateISO: string, locale: Locale): string {
   const parts = dateISO.split('-');
   const monthNum = parts.length >= 2 ? Number.parseInt(parts[1], 10) : NaN;
   const dayNum = parts.length >= 3 ? Number.parseInt(parts[2], 10) : NaN;
@@ -1389,12 +1389,12 @@ export function formatDayLabel(dayIndex: 0 | 1 | 2, dateISO: string, locale: Loc
     dayNum <= 31;
 
   if (locale === 'zh') {
-    const prefix = dayIndex === 0 ? '今天' : dayIndex === 1 ? '明天' : '后天';
+    const prefix = ['今天', '明天', '后天', '大后天'][dayIndex];
     if (!validDate) return prefix;
     return `${prefix} · ${monthNum}/${dayNum}`;
   }
 
-  const prefix = dayIndex === 0 ? 'Today' : dayIndex === 1 ? 'Tmrw' : '+2d';
+  const prefix = ['Today', 'Tmrw', '+2d', '+3d'][dayIndex];
   if (!validDate) return prefix;
   return `${prefix} · ${EN_MONTHS[monthNum - 1]} ${dayNum}`;
 }
@@ -1418,18 +1418,7 @@ export function formatShortDateLabel(dateISO: string, locale: Locale): string {
   return `${EN_MONTHS[monthNum - 1]} ${dayNum}`;
 }
 
-const REFRESH_SLOT_LABELS: Record<RefreshSlotId, { en: string; zh: string }> = {
-  midnight: { en: '00:00 JST · Midnight', zh: '00:00 JST · 午夜档' },
-  before_sunrise: { en: '04:30 JST · Pre-Sunrise', zh: '04:30 JST · 日出前' },
-  morning: { en: '09:00 JST · Morning', zh: '09:00 JST · 上午档' },
-  afternoon: { en: '13:30 JST · Afternoon', zh: '13:30 JST · 午后档' },
-  before_sunset: { en: '15:30 JST · Pre-Sunset', zh: '15:30 JST · 日落前' },
-};
-
-export function formatRefreshSlotLabel(slotId: RefreshSlotId, locale: Locale): string {
-  const entry = REFRESH_SLOT_LABELS[slotId];
-  return locale === 'zh' ? entry.zh : entry.en;
-}
+export { formatRefreshSlotLabel } from '../services/refreshSchedule.ts';
 
 export function formatForecastSource(source: ForecastSource, locale: Locale): string {
   const t = getStrings(locale);

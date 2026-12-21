@@ -1,111 +1,95 @@
 name: Update Preloaded Forecasts (5x Daily JST)
 
-# GitHub drops scheduled runs under load, especially at :00 / :30. Primary
-# crons are offset to odd minutes, and each has a backup ~30 min later. Every
-# scheduled run passes through a freshness gate, so a backup does nothing when
-# the live data already covers the active slot.
+# A Pages deployment replaces the entire site, including /data. Pushes, manual
+# runs and scheduled batches must all go through the same serialized publisher.
 on:
+  push:
+    branches: [main]
   schedule:
-    # 00:00 JST slot (Midnight): primary 00:11 JST, backup 00:41 JST
-    - cron: '11 15 * * *'
-    - cron: '41 15 * * *'
-    # 04:30 JST slot (Before Sunrise): primary 04:37 JST, backup 05:07 JST
-    - cron: '37 19 * * *'
-    - cron: '7 20 * * *'
-    # 09:00 JST slot (Morning): primary 09:13 JST, backup 09:43 JST
-    - cron: '13 0 * * *'
-    - cron: '43 0 * * *'
-    # 13:30 JST slot (Afternoon): primary 13:37 JST, backup 14:07 JST
-    - cron: '37 4 * * *'
-    - cron: '7 5 * * *'
-    # 15:30 JST slot (Before Sunset): primary 15:37 JST, backup 16:07 JST
-    - cron: '37 6 * * *'
-    - cron: '7 7 * * *'
+    # Exact target times in UTC: 00:00, 04:30, 09:00, 13:30 and 15:30 in Japan.
+    - cron: '0 0,15 * * *'
+    - cron: '30 4,6,19 * * *'
+    # GitHub may delay or drop a trigger. Check the actual current window
+    # off the half-hour, without weather calls or a rebuild when already fresh.
+    - cron: '13,43 * * * *'
   workflow_dispatch:
     inputs:
       cities:
         description: 'Optional comma-separated city slugs (leave blank for all preloaded cities)'
         required: false
         default: ''
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: false
+  queue: max
 
 jobs:
-  freshness-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_run: ${{ steps.check.outputs.should_run }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Check whether live data covers the active slot
-        id: check
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            node scripts/check-freshness.ts --force
-          else
-            node scripts/check-freshness.ts
-          fi
-
   update-and-build:
-    needs: freshness-gate
-    if: needs.freshness-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    outputs:
+      publish: ${{ steps.generate.outputs.publish }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
+
+      - name: Check all published cities for the active JST window
+        if: github.event_name == 'schedule'
+        id: check
+        run: node scripts/check-freshness.ts
 
       - name: Install dependencies
-        run: npm ci
+        if: steps.check.outputs.should_run != 'false'
+        run: npm ci --no-audit --no-fund
 
-      - name: Generate preloaded city forecast snapshots
+      - name: Run tests
+        if: steps.check.outputs.should_run != 'false'
+        run: npm test
+
+      - name: Refresh snapshots and preserve unaffected cities
+        if: steps.check.outputs.should_run != 'false'
+        id: generate
         env:
-          SNAPSHOT_BATCH_MODE: '1'
           OPEN_METEO_API_KEY: ${{ secrets.OPEN_METEO_API_KEY }}
-          INPUT_CITIES: ${{ github.event.inputs.cities }}
+          INPUT_CITIES: ${{ inputs.cities }}
         run: |
-          if [ -n "$INPUT_CITIES" ]; then
-            npm run generate:snapshots -- --cities="$INPUT_CITIES"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            node scripts/generate-snapshots.ts --publish --cities="$INPUT_CITIES"
           else
-            npm run generate:snapshots
+            node scripts/generate-snapshots.ts --publish --only-stale
           fi
 
       - name: Build production bundle
+        if: steps.generate.outputs.publish == 'true'
         run: npm run build
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        if: steps.generate.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v4
         with:
           path: dist
 
   deploy:
+    needs: update-and-build
+    if: needs.update-and-build.outputs.publish == 'true'
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: update-and-build
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

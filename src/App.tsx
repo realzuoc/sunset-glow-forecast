@@ -19,9 +19,13 @@ import {
 } from './i18n/translations';
 import { DEFAULT_WINDY_API_KEY, PRESET_LOCATIONS } from './services/presets';
 import { findNearestPreloadedCity } from './services/japanCities';
+import { watchForecastWindow } from './services/forecastClock';
+import { getActiveSlotStartMs } from './services/refreshSchedule';
 import {
   buildAstronomicalFallbackGeometries,
   fetchSnapshotManifest,
+  prepareForecastEvents,
+  tryLoadPreloadedForecast,
   tryLoadRegionalProxyForecast,
 } from './services/snapshotService';
 import {
@@ -113,16 +117,30 @@ function readInitialWindyKey(): string {
 }
 
 function enrichWithCatalogMatch(loc: LocationPoint): LocationPoint {
-  if (loc.slug && loc.isPreloaded) return loc;
-  const near = findNearestPreloadedCity(loc.lat, loc.lon, 15);
-  if (near) {
-    return {
-      ...near,
-      name: loc.name || near.name,
-      nameZh: loc.nameZh ?? near.nameZh,
-    };
-  }
-  return loc;
+  // Use the station for weather while preserving the requested point and label.
+  const near = findNearestPreloadedCity(loc.lat, loc.lon);
+  return {
+    ...loc,
+    slug: near?.slug,
+    isPreloaded: Boolean(near),
+    timezone: loc.timezone ?? near?.timezone,
+  };
+}
+
+function advanceVisibleDates(
+  bundle: FullForecastBundle | null,
+  nowMs: number,
+): FullForecastBundle | null {
+  if (!bundle) return null;
+  const { location, timezone, utcOffsetSeconds } = bundle;
+  const shift = (list: EventForecast[]) =>
+    prepareForecastEvents(list, location, timezone, utcOffsetSeconds, false, nowMs);
+  const events = shift(bundle.events);
+  return events.length ? {
+    ...bundle,
+    events,
+    alternateModelEvents: bundle.alternateModelEvents && shift(bundle.alternateModelEvents),
+  } : null;
 }
 
 function readInitialLocation(): LocationPoint {
@@ -252,17 +270,6 @@ export default function App() {
       ? rateLimitBlock.status
       : null;
 
-  // Load preloaded snapshot manifest once on mount
-  useEffect(() => {
-    let cancelled = false;
-    void fetchSnapshotManifest().then((m) => {
-      if (!cancelled) setManifest(m);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   // Persist user preferences & keep URL bookmarkable
   useEffect(() => {
     try {
@@ -299,7 +306,7 @@ export default function App() {
 
   // 4-Tier Progressive Forecast Loader:
   // 1. Preloaded snapshot (<=18 km) -> 0 API calls
-  // 2. Slot-aligned localStorage cache -> 0 API calls
+  // 2. Slot-aligned browser cache -> 0 API calls
   // 3. Lightweight single-model on-demand live fetch (13 coords, auto 5-coord micro-ray 429 retry)
   //    or full dual-model fetch for Admin / explicit Compare Model click
   // 4. Automatic Regional Proxy fallback (<=120 km with exact local solar geometry)
@@ -419,15 +426,80 @@ export default function App() {
     };
   }, [location, activeModel, reloadState, isAdmin, accessPolicy]);
 
-  const bundleMatchesLocation = useMemo(() => {
-    if (!bundle) return false;
-    return (
-      Math.abs(bundle.location.lat - location.lat) < 0.25 &&
-      Math.abs(bundle.location.lon - location.lon) < 0.25
-    );
-  }, [bundle, location]);
+  const activeBundle =
+    bundle && bundle.activeModel === activeModel &&
+    Math.abs(bundle.location.lat - location.lat) < 0.0001 &&
+    Math.abs(bundle.location.lon - location.lon) < 0.0001
+      ? bundle
+      : null;
 
-  const activeBundle = bundleMatchesLocation ? bundle : null;
+  const timezone = activeBundle?.timezone ?? location.timezone;
+  const offsetSeconds = activeBundle?.utcOffsetSeconds ?? Math.round(location.lon / 15) * 3600;
+
+  useEffect(() => watchForecastWindow(timezone, offsetSeconds, (nowMs, dateChanged) => {
+    if (dateChanged) {
+      // Correct yesterday's labels immediately, even offline or during a slow load.
+      setBundle((previous) => advanceVisibleDates(previous, nowMs));
+      setSelectedEventId('');
+      setIsPlaying(false);
+    }
+    setReloadState((previous) => ({
+      nonce: previous.nonce + 1,
+      forceLive: false,
+      requestFullModels: false,
+      explicitLiveAttempt: false,
+    }));
+  }), [timezone, offsetSeconds]);
+
+  // GitHub may publish later than the scheduled slot. Recheck the small static
+  // manifest while waiting. A polling miss must never start a live weather call.
+  useEffect(() => {
+    if (loading) return;
+    const direct = findNearestPreloadedCity(location.lat, location.lon);
+    const slug = direct?.slug ?? activeBundle?.snapshotSlug;
+    const loadedAt = activeBundle?.generatedAtMs ?? 0;
+    let cancelled = false;
+    let timer: number;
+
+    const check = async (force: boolean) => {
+      if (document.hidden || cancelled) return;
+      const data = await fetchSnapshotManifest(force);
+      if (cancelled || document.hidden) return;
+      if (data) setManifest(data);
+      if (!slug || reloadState.forceLive) return;
+
+      const publishedAt = data?.cities.find((city) => city.slug === slug)?.generatedAtMs ?? 0;
+      if (publishedAt > loadedAt) {
+        const updated = await (direct
+          ? tryLoadPreloadedForecast(location, activeModel)
+          : tryLoadRegionalProxyForecast(location, activeModel)
+        ).catch(() => null);
+        if (cancelled || document.hidden) return;
+        if (updated?.snapshotSlug === slug && updated.generatedAtMs > loadedAt) {
+          setBundle(updated);
+          setSelectedEventId((id) => id || pickDefaultEventId(updated.events));
+          setRateLimitBlock(null);
+          setErrorState(null);
+          return;
+        }
+      }
+      if (loadedAt < getActiveSlotStartMs() || loadedAt < publishedAt) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => void check(true), 2 * 60_000);
+      }
+    };
+    const resume = () => {
+      window.clearTimeout(timer);
+      void check(false);
+    };
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [loading, location, activeModel, activeBundle, reloadState.forceLive]);
 
   const displayLocation: LocationPoint = useMemo(() => {
     if (activeBundle) {
@@ -507,20 +579,13 @@ export default function App() {
   }, []);
 
   const handleMapClickLocation = useCallback((lat: number, lon: number) => {
-    setPickerTelemetry(null);
-    setIsPlaying(false);
-    setReloadState((prev) => ({
-      nonce: prev.nonce,
-      forceLive: false,
-      requestFullModels: false,
-      explicitLiveAttempt: false,
-    }));
-    const near = findNearestPreloadedCity(lat, lon, 18);
-    if (near) {
-      setLocation(near);
-    } else {
-      setLocation(reverseLabelLocation(lat, lon));
-    }
+    handleSelectLocation(reverseLabelLocation(lat, lon));
+  }, [handleSelectLocation]);
+
+  const handleChangeModel = useCallback((model: WeatherModel) => {
+    // A manual refresh applies only to that request. Allow a cached model swap.
+    setReloadState((prev) => ({ ...prev, forceLive: false, explicitLiveAttempt: false }));
+    setActiveModel(model);
   }, []);
 
   const handleSelectEvent = useCallback((eventId: string) => {
@@ -560,7 +625,6 @@ export default function App() {
   }, []);
 
   const handleForceLiveRefresh = useCallback(() => {
-    clearForecastCache();
     setReloadState((prev) => ({
       nonce: prev.nonce + 1,
       forceLive: true,
@@ -587,8 +651,8 @@ export default function App() {
     }));
   }, []);
 
-  const handleClearAllCaches = useCallback(() => {
-    clearForecastCache();
+  const handleClearAllCaches = useCallback(async () => {
+    await clearForecastCache();
     void fetchSnapshotManifest(true).then((m) => setManifest(m));
     setReloadState((prev) => ({
       nonce: prev.nonce + 1,
@@ -679,7 +743,7 @@ export default function App() {
         proxyReference={activeBundle?.proxyReference}
         snapshotSlotLabel={snapshotSlotLabel}
         onSelectLocation={handleSelectLocation}
-        onChangeModel={setActiveModel}
+        onChangeModel={handleChangeModel}
         onChangeLocale={setLocale}
         onOpenMethodology={() => setMethodologyOpen(true)}
         onOpenAdmin={() => setAdminOpen(true)}
