@@ -18,6 +18,7 @@ import {
 import { buildShootBrief } from '../engine/meteorology.ts';
 import { buildCrossSectionGrid } from '../engine/raytracer.ts';
 import {
+  NEAREST_CITY_RADIUS_KM,
   PRELOADED_CITIES,
   getPreloadedCityBySlug,
   haversineDistanceKm,
@@ -27,7 +28,6 @@ import { getActiveSlotStartMs, getNextRefreshTimestampMs } from './refreshSchedu
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 const SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_FETCH_TIMEOUT_MS = 8_000;
-const NEAREST_CITY_RADIUS_KM = 18;
 const DEFAULT_PROXY_RADIUS_KM = 120;
 
 interface CacheBox<T> {
@@ -541,7 +541,7 @@ async function loadNearestForecast(
   return null;
 }
 
-/** Reuse a preloaded forecast within 18 km without any live weather calls. */
+/** Reuse a preloaded forecast within 25 km without any live weather calls. */
 export async function tryLoadPreloadedForecast(
   location: LocationPoint,
   activeModel: WeatherModel,

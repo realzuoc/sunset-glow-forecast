@@ -167,6 +167,22 @@ describe('Pages publishing', () => {
     expect(hasFreshCoverage(stagedManifest(), now)).toBe(true);
   });
 
+  it('recovers a transient city fetch failure on the retry pass', async () => {
+    setupPages('schedule', published(midnight - 1));
+    let yokohamaAttempts = 0;
+    const generate = vi.fn(async (city: LocationPoint) => {
+      if (city.slug === 'yokohama' && yokohamaAttempts++ === 0) {
+        throw new TypeError('fetch failed');
+      }
+      return fixture(city, now);
+    });
+    await generateSnapshots(['--publish', '--only-stale', '--delay-ms=0'], 'data', generate);
+    expect(yokohamaAttempts).toBe(2);
+    expect(generate).toHaveBeenCalledTimes(PRELOADED_CITIES.length + 1);
+    expect(hasFreshCoverage(stagedManifest(), now)).toBe(true);
+    expect(appendFile).toHaveBeenCalledWith('output', 'publish=true\n');
+  });
+
   it('refuses to publish if a missing city cannot be recovered', async () => {
     const files = published();
     files.delete('shenzhen');

@@ -454,14 +454,17 @@ export function searchPreloadedCatalog(query: string): LocationPoint[] {
   return scored.map((item) => item.city);
 }
 
+/** Preloaded stations serve nearby urban searches, GPS fixes, and map clicks within this radius. */
+export const NEAREST_CITY_RADIUS_KM = 25;
+
 /**
- * Finds the nearest preloaded city within `maxRadiusKm` (default 18 km), or
+ * Finds the nearest preloaded city within `maxRadiusKm` (default 25 km), or
  * returns `null` if no preloaded city lies within range.
  */
 export function findNearestPreloadedCity(
   lat: number,
   lon: number,
-  maxRadiusKm = 18,
+  maxRadiusKm = NEAREST_CITY_RADIUS_KM,
 ): LocationPoint | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || maxRadiusKm <= 0) {
     return null;

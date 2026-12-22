@@ -8,7 +8,7 @@ import { haversineDistanceKm } from './japanCities.ts';
 import { getActiveSlotStartMs, getNextRefreshTimestampMs } from './refreshSchedule.ts';
 import { computeIanaUtcOffsetSeconds, prepareForecastEvents } from './snapshotService.ts';
 
-export const LIVE_CACHE_RADIUS_KM = 10;
+export const LIVE_CACHE_RADIUS_KM = 12;
 const NAMESPACE = 'rosysky:forecast:';
 const PREFIX = `${NAMESPACE}v4:`;
 const STORE = 'forecasts';

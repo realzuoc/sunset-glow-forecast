@@ -32,6 +32,18 @@ import {
   loadSnapshots,
   SNAPSHOT_VERSION,
 } from './snapshot-state.ts';
+import { Agent, setGlobalDispatcher } from 'undici';
+
+// Open-Meteo silently closes idle keep-alive sockets after a few seconds;
+// reusing pooled sockets across the inter-city pause caused ~10s hangs and
+// "TypeError: fetch failed" city failures in CI.
+setGlobalDispatcher(
+  new Agent({
+    keepAliveTimeout: 1_000,
+    keepAliveMaxTimeout: 1_000,
+    connect: { timeout: 15_000 },
+  }),
+);
 
 // ~113 weighted free-tier calls per city. Leave room for occasional retries.
 const DEFAULT_CITY_DELAY_MS = 15_000;
@@ -526,6 +538,77 @@ export async function generateSnapshots(
 
     if (i < targetCities.length - 1 && options.delayMs > 0) {
       await sleep(options.delayMs);
+    }
+  }
+
+  // One retry pass for transient failures (e.g., dropped connections) when not rate-limited.
+  if (!deferred && results.some((r) => !r.ok)) {
+    const failedIndices = results
+      .map((r, idx) => (r.ok ? -1 : idx))
+      .filter((idx) => idx >= 0);
+    for (const idx of failedIndices) {
+      if (Date.now() - runStartMs >= MAX_BATCH_MS) {
+        console.warn('::warning::Batch time limit reached during retry pass. Remaining cities will be retried at the next check.');
+        deferred = true;
+        break;
+      }
+      if (options.delayMs > 0) {
+        await sleep(options.delayMs);
+      }
+      const failed = results[idx];
+      const city = targetCities.find((c) => c.slug === failed.slug);
+      if (!city) continue;
+      const slug = city.slug!;
+      const retryStartMs = Date.now();
+      console.log(
+        `[retry] Retrying ${slug} (${city.name}, ${city.lat.toFixed(2)}, ${city.lon.toFixed(2)})...`,
+      );
+      try {
+        const compact = await generateCity(city);
+        if (!isUsableSnapshot(compact, city, Date.now()) || compact.version !== SNAPSHOT_VERSION) {
+          throw new Error('New snapshot is incomplete or has invalid dates');
+        }
+        snapshots.set(slug, compact);
+        const sizeBytes = Buffer.byteLength(JSON.stringify(compact), 'utf8');
+        const todayGfs = findSunsetVividness(compact.gfsEvents, 0);
+        const todayEcmwf = findSunsetVividness(compact.ecmwfEvents, 0);
+        const tomorrowGfs = findSunsetVividness(compact.gfsEvents, 1);
+        const tomorrowEcmwf = findSunsetVividness(compact.ecmwfEvents, 1);
+        const elapsedMs = Date.now() - retryStartMs;
+        console.log(
+          `  -> recovered ${slug}.json (${(sizeBytes / 1024).toFixed(1)} KB, ${(elapsedMs / 1000).toFixed(1)}s) | D0 Sunset: GFS ${formatScore(todayGfs)} / EC ${formatScore(todayEcmwf)} | D1 Sunset: GFS ${formatScore(tomorrowGfs)}`,
+        );
+        results[idx] = {
+          slug,
+          name: city.name,
+          ok: true,
+          sizeBytes,
+          elapsedMs,
+          todayGfs,
+          todayEcmwf,
+          tomorrowGfs,
+          tomorrowEcmwf,
+        };
+      } catch (err) {
+        const elapsedMs = Date.now() - retryStartMs;
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        console.error(`  !! RETRY FAILED ${slug}: ${errorMsg}`);
+        results[idx] = {
+          slug,
+          name: city.name,
+          ok: false,
+          sizeBytes: 0,
+          elapsedMs,
+          error: errorMsg,
+        };
+        if (err instanceof BatchRateLimitError) {
+          console.warn(
+            `::warning::Open-Meteo requested ${Math.ceil(err.retryAfterMs / 1000)}s of backoff. Stopping retry pass and retaining published files.`,
+          );
+          deferred = true;
+          break;
+        }
+      }
     }
   }
 

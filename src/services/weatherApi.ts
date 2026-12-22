@@ -415,6 +415,7 @@ async function fetchJsonWithRetry<T>(
   { timeoutMs = 18_000, retries = 1, batchMode = false }: FetchJsonOptions,
 ): Promise<T> {
   const deadlineMs = batchMode ? 30_000 : timeoutMs;
+  const maxNetworkRetries = batchMode ? Math.max(retries, 2) : retries;
   for (let attempt = 0; ; attempt++) {
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), deadlineMs);
@@ -452,7 +453,7 @@ async function fetchJsonWithRetry<T>(
       if (error instanceof BatchRateLimitError || error instanceof UpstreamError) throw error;
       const timeout = controller.signal.aborted ||
         (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name));
-      if (attempt >= retries || (timeout && !batchMode)) {
+      if (attempt >= maxNetworkRetries || (timeout && !batchMode)) {
         if (timeout) throw new Error(`Open-Meteo request timed out after ${deadlineMs}ms`);
         throw error;
       }

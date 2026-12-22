@@ -305,7 +305,7 @@ export default function App() {
   }, [location, activeModel]);
 
   // 4-Tier Progressive Forecast Loader:
-  // 1. Preloaded snapshot (<=18 km) -> 0 API calls
+  // 1. Preloaded snapshot (<=25 km) -> 0 API calls
   // 2. Slot-aligned browser cache -> 0 API calls
   // 3. Lightweight single-model on-demand live fetch (13 coords, auto 5-coord micro-ray 429 retry)
   //    or full dual-model fetch for Admin / explicit Compare Model click

@@ -364,7 +364,7 @@ const EN_STRINGS: UiStrings = {
     snapshotTooltip: 'Served instantly from scheduled precomputed atmospheric snapshot (0 live API calls).',
     liveTooltip: 'Computed directly from live dual-model Open-Meteo (GFS + ECMWF) & CAMS aerosol endpoints.',
     liveLiteTooltip: 'Lightweight single-model on-demand forecast computed from live Open-Meteo & CAMS data.',
-    cachedLiveTooltip: 'Weather saved in this browser for this location or a point within 10 km, until the next scheduled refresh.',
+    cachedLiveTooltip: 'Weather saved in this browser for this location or a point within 12 km, until the next scheduled refresh.',
     proxyTooltip: 'Atmospheric cloud and aerosol columns referenced from the nearest preloaded station, paired with exact local solar geometry.',
   },
   rateLimit: {
@@ -706,7 +706,7 @@ const ZH_STRINGS: UiStrings = {
     snapshotTooltip: '直接读取定时预计算的静默气象快照（零实时 API 消耗）。',
     liveTooltip: '实时拉取 Open-Meteo 双数值模式（GFS + ECMWF）与 CAMS 气溶胶数据计算得出。',
     liveLiteTooltip: '基于单数值模式与 CAMS 气溶胶按需计算的轻量级实时预报。',
-    cachedLiveTooltip: '使用本浏览器保存的当前位置或 10 公里内的天气数据，有效至下一次定时刷新。',
+    cachedLiveTooltip: '使用本浏览器保存的当前位置或 12 公里内的天气数据，有效至下一次定时刷新。',
     proxyTooltip: '大气云层与气溶胶廓线引用邻近预载站点快照，并结合当前位置精确天文日出日落时刻计算。',
   },
   rateLimit: {
