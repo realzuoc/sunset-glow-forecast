@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "SavedLocation": {
+      "title": "Saved Location",
+      "description": "A user-bookmarked sunrise/sunset viewing spot scoped to the signed-in owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the viewing location.",
+          "maxLength": 120
+        },
+        "nameZh": {
+          "type": "string",
+          "description": "Optional Chinese display name.",
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "Optional country or region name.",
+          "maxLength": 80
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in degrees (-90 to 90)."
+        },
+        "lon": {
+          "type": "number",
+          "description": "Longitude in degrees (-180 to 180)."
+        },
+        "createdAt": {
+          "type": "integer",
+          "description": "Creation epoch timestamp in milliseconds."
+        }
+      },
+      "required": ["ownerId", "name", "lat", "lon", "createdAt"]
+    },
+    "AccessPolicyConfig": {
+      "title": "Access Policy Config",
+      "description": "Site-wide public live-query policy managed exclusively by the observatory owner.",
+      "type": "object",
+      "properties": {
+        "allowPublicLiveFallback": {
+          "type": "boolean",
+          "description": "Whether public visitors may trigger live upstream weather queries."
+        },
+        "publicCooldownSec": {
+          "type": "integer",
+          "description": "Minimum cooldown seconds between live queries per visitor (0-3600)."
+        },
+        "publicHourlyQuota": {
+          "type": "integer",
+          "description": "Maximum live queries per rolling hour per visitor (0-500)."
+        },
+        "adminBypassLimits": {
+          "type": "boolean",
+          "description": "Whether the verified owner bypasses public cooldown and quota limits."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Verified owner UID or email that last updated the policy.",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "integer",
+          "description": "Last update epoch timestamp in milliseconds."
+        }
+      },
+      "required": [
+        "allowPublicLiveFallback",
+        "publicCooldownSec",
+        "publicHourlyQuota",
+        "adminBypassLimits",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "SharedForecastRecord": {
+      "title": "Shared Forecast Record",
+      "description": "Server-managed compressed non-preloaded forecast shared across all visitors for one JST refresh slot.",
+      "type": "object",
+      "properties": {
+        "slotEpoch": {
+          "type": "string",
+          "description": "JST slot epoch key (e.g., 2026-12-22:before_sunset).",
+          "maxLength": 64
+        },
+        "slotId": {
+          "type": "string",
+          "description": "Refresh slot identifier.",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "description": "Location name for diagnostics.",
+          "maxLength": 120
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in degrees."
+        },
+        "lon": {
+          "type": "number",
+          "description": "Longitude in degrees."
+        },
+        "models": {
+          "type": "string",
+          "description": "Sorted model key (gfs, ecmwf, or ecmwf,gfs).",
+          "maxLength": 32
+        },
+        "generatedAtMs": {
+          "type": "integer",
+          "description": "Timestamp when upstream weather data was generated."
+        },
+        "hitCount": {
+          "type": "integer",
+          "description": "Number of cross-user cache hits served for this entry."
+        },
+        "payloadGzipBase64": {
+          "type": "string",
+          "description": "Gzip-compressed JSON forecast bundle encoded as base64.",
+          "maxLength": 900000
+        }
+      },
+      "required": [
+        "slotEpoch",
+        "slotId",
+        "name",
+        "lat",
+        "lon",
+        "models",
+        "generatedAtMs",
+        "hitCount",
+        "payloadGzipBase64"
+      ]
+    },
+    "PreloadedSnapshotRecord": {
+      "title": "Preloaded Snapshot Record",
+      "description": "Server-managed compressed snapshot for one of the 15 preloaded Japan and China cities.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "Catalog city slug.",
+          "maxLength": 48
+        },
+        "slotId": {
+          "type": "string",
+          "description": "Active refresh slot ID when generated.",
+          "maxLength": 32
+        },
+        "slotEpoch": {
+          "type": "string",
+          "description": "JST slot epoch key when generated.",
+          "maxLength": 64
+        },
+        "generatedAtMs": {
+          "type": "integer",
+          "description": "Generation epoch timestamp in milliseconds."
+        },
+        "todaySunsetVividness": {
+          "type": "number",
+          "description": "Optional GFS Day 0 sunset vividness index."
+        },
+        "tomorrowSunsetVividness": {
+          "type": "number",
+          "description": "Optional GFS Day 1 sunset vividness index."
+        },
+        "payloadGzipBase64": {
+          "type": "string",
+          "description": "Gzip-compressed PreloadedCitySnapshot JSON encoded as base64.",
+          "maxLength": 900000
+        }
+      },
+      "required": ["slug", "slotId", "slotEpoch", "generatedAtMs", "payloadGzipBase64"]
+    },
+    "SearchTelemetryRecord": {
+      "title": "Search Telemetry Record",
+      "description": "Server-managed aggregate record of recent non-preloaded searches visible only to the owner.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name of searched location.",
+          "maxLength": 120
+        },
+        "nameZh": {
+          "type": "string",
+          "description": "Optional Chinese display name.",
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "Optional country name.",
+          "maxLength": 80
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in degrees."
+        },
+        "lon": {
+          "type": "number",
+          "description": "Longitude in degrees."
+        },
+        "count": {
+          "type": "integer",
+          "description": "Total query count for this coordinate cell."
+        },
+        "lastSearchedAtMs": {
+          "type": "integer",
+          "description": "Most recent search epoch timestamp in milliseconds."
+        },
+        "lastSource": {
+          "type": "string",
+          "description": "Forecast source returned on last lookup.",
+          "maxLength": 32
+        },
+        "slotEpoch": {
+          "type": "string",
+          "description": "JST slot epoch key of the most recent query.",
+          "maxLength": 64
+        }
+      },
+      "required": ["name", "lat", "lon", "count", "lastSearchedAtMs", "lastSource", "slotEpoch"]
+    }
+  },
+  "firestore": {
+    "/saved_locations/{locationId}": {
+      "schema": "SavedLocation",
+      "description": "Private bookmarked sunrise/sunset viewing locations owned by each signed-in user."
+    },
+    "/app_config/{configId}": {
+      "schema": "AccessPolicyConfig",
+      "description": "Site-wide access policy document (access_policy) managed only by the owner."
+    },
+    "/shared_forecasts/{forecastId}": {
+      "schema": "SharedForecastRecord",
+      "description": "Server-owned cross-user slot cache for non-preloaded locations."
+    },
+    "/preloaded_snapshots/{slug}": {
+      "schema": "PreloadedSnapshotRecord",
+      "description": "Server-owned fresh snapshots for the 15 Japan and China cities."
+    },
+    "/search_telemetry/{searchId}": {
+      "schema": "SearchTelemetryRecord",
+      "description": "Server-owned aggregate non-preloaded search telemetry readable and deletable by the owner."
+    }
+  }
+}

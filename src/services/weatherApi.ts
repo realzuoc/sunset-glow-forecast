@@ -42,6 +42,10 @@ import {
   readForecastCache,
   writeForecastCache,
 } from './forecastCache.ts';
+import {
+  fetchLiveViaSharedServer,
+  fetchSharedForecastCache,
+} from './sharedCacheClient.ts';
 
 const GFS_ENDPOINT = 'https://api.open-meteo.com/v1/gfs';
 const ECMWF_ENDPOINT = 'https://api.open-meteo.com/v1/ecmwf';
@@ -1506,6 +1510,8 @@ export async function fetchFullForecast(
     if (snapshot) return snapshot;
     const cached = await readForecastCache(location, activeModel, dual);
     if (cached) return cached;
+    const shared = await fetchSharedForecastCache(location, activeModel, dual);
+    if (shared) return shared;
   }
 
   const pending = findPendingRequest(location, activeModel, dual, forceLive);
@@ -1529,8 +1535,23 @@ export async function fetchFullForecast(
 
   const loadLive = async (): Promise<FullForecastBundle> => {
     options.beforeLiveFetch?.();
-    const bundle = await fetchWeather(location, activeModel, lightweight ? 'lite' : dual ? 'dual' : 'single');
-    options.onLiveFetchComplete?.();
+    const serverBundle = await fetchLiveViaSharedServer(
+      location,
+      activeModel,
+      lightweight,
+      dual,
+      forceLive,
+    );
+    const bundle =
+      serverBundle ??
+      (await fetchWeather(
+        location,
+        activeModel,
+        lightweight ? 'lite' : dual ? 'dual' : 'single',
+      ));
+    if (!serverBundle || bundle.source !== 'cached_live') {
+      options.onLiveFetchComplete?.();
+    }
     await writeForecastCache(bundle);
     const visible = (list: EventForecast[]) => prepareForecastEvents(
       list, location, bundle.timezone, bundle.utcOffsetSeconds, false,
@@ -1823,6 +1844,19 @@ async function fetchWeather(
   };
 
   return bundle;
+}
+
+/**
+ * Server-only helper that fetches a live forecast directly from Open-Meteo
+ * so server.js can validate and persist shared slot cache entries without
+ * accepting untrusted client-uploaded forecast payloads.
+ */
+export async function fetchServerLiveForecast(
+  location: LocationPoint,
+  activeModel: WeatherModel,
+  mode: 'dual' | 'single' | 'lite',
+): Promise<FullForecastBundle> {
+  return fetchWeather(location, activeModel, mode);
 }
 
 /**

@@ -1,0 +1,174 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection saved_locations (ID: {uid}_{lat}_{lon}, size <= 160) ->
+//     ownerId: string (required, immutable, 1..128),
+//     name: string (required, non-blank, 1..120),
+//     nameZh: string (optional, non-blank, 1..120),
+//     country: string (optional, non-blank, 1..80),
+//     lat: number (required, immutable, -90..90),
+//     lon: number (required, immutable, -180..180),
+//     createdAt: int (required, immutable, within 10 min past / 5 min future of request.time on create)
+//   Collection app_config (ID: 'access_policy') ->
+//     allowPublicLiveFallback: bool (required),
+//     publicCooldownSec: int (required, 0..3600),
+//     publicHourlyQuota: int (required, 0..500),
+//     adminBypassLimits: bool (required),
+//     updatedBy: string (required, 1..128, matches caller email or uid),
+//     updatedAt: int (required, within 10 min past / 5 min future of request.time)
+//   Collection shared_forecasts (ID: slot_coord_models, server-owned) ->
+//     slotEpoch, slotId, name, lat, lon, models, generatedAtMs, hitCount, payloadGzipBase64
+//   Collection preloaded_snapshots (ID: city slug, server-owned) ->
+//     slug, slotId, slotEpoch, generatedAtMs, todaySunsetVividness?, tomorrowSunsetVividness?, payloadGzipBase64
+//   Collection search_telemetry (ID: coord cell, server-owned) ->
+//     name, nameZh?, country?, lat, lon, count, lastSearchedAtMs, lastSource, slotEpoch
+//
+// Access Matrix:
+//   saved_locations -> get: owner (existing owned doc or non-existent owned {uid}_{lat}_{lon} ID);
+//     delete: owner (resource != null && resource.data.ownerId == request.auth.uid);
+//     list: owner (resource.data.ownerId == request.auth.uid);
+//     create: signed-in owner with locationId matching {uid}_{lat}_{lon};
+//     update: owner with matching {uid}_{lat}_{lon} (ownerId, createdAt, lat, lon immutable)
+//   app_config -> get/create/update: verified site owner only (configId == 'access_policy');
+//     list/delete: denied (public policy served via server /api/policy)
+//   shared_forecasts -> get/list: verified site owner only; create/update/delete: server only (denied)
+//   preloaded_snapshots -> get/list: verified site owner only; create/update/delete: server only (denied)
+//   search_telemetry -> get/list/delete: verified site owner only; create/update: server only (denied)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.get('email', '') == 'zc19991019@gmail.com'
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isRecentTimestamp(ts) {
+      return ts is int
+        && ts >= request.time.toMillis() - 600000
+        && ts <= request.time.toMillis() + 300000;
+    }
+
+    function isOwnedLocationId(locationId) {
+      return locationId.size() > request.auth.uid.size() + 3
+        && locationId.size() <= 160
+        && locationId[0:request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && locationId[request.auth.uid.size() + 1:locationId.size()].matches('^-?(90[.]00|[1-8]?[0-9][.][0-9]{2})_-?(180[.]00|(1[0-7][0-9]|[1-9]?[0-9])[.][0-9]{2})$');
+    }
+
+    function isValidSavedLocation(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'lat', 'lon', 'createdAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'name', 'nameZh', 'country', 'lat', 'lon', 'createdAt'])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.name is string
+        && data.name.trim().size() >= 1
+        && data.name.size() <= 120
+        && (!('nameZh' in data) || (data.nameZh is string && data.nameZh.trim().size() >= 1 && data.nameZh.size() <= 120))
+        && (!('country' in data) || (data.country is string && data.country.trim().size() >= 1 && data.country.size() <= 80))
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lon is number
+        && data.lon >= -180
+        && data.lon <= 180
+        && data.createdAt is int
+        && data.createdAt > 0;
+    }
+
+    function isValidAccessPolicy(data) {
+      return hasRequiredFields(data, [
+          'allowPublicLiveFallback',
+          'publicCooldownSec',
+          'publicHourlyQuota',
+          'adminBypassLimits',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'allowPublicLiveFallback',
+          'publicCooldownSec',
+          'publicHourlyQuota',
+          'adminBypassLimits',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.allowPublicLiveFallback is bool
+        && data.publicCooldownSec is int
+        && data.publicCooldownSec >= 0
+        && data.publicCooldownSec <= 3600
+        && data.publicHourlyQuota is int
+        && data.publicHourlyQuota >= 0
+        && data.publicHourlyQuota <= 500
+        && data.adminBypassLimits is bool
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128
+        && (data.updatedBy == request.auth.token.get('email', '') || data.updatedBy == request.auth.uid)
+        && isRecentTimestamp(data.updatedAt);
+    }
+
+    match /saved_locations/{locationId} {
+      allow get: if isAuthenticated() && (
+        (resource != null && resource.data.ownerId == request.auth.uid) ||
+        (resource == null && isOwnedLocationId(locationId))
+      );
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isOwnedLocationId(locationId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidSavedLocation(request.resource.data)
+        && isRecentTimestamp(request.resource.data.createdAt);
+      allow update: if isAuthenticated()
+        && isOwnedLocationId(locationId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'lat', 'lon'])
+        && isValidSavedLocation(request.resource.data);
+      allow delete: if isAuthenticated() && resource != null && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isAdmin() && configId == 'access_policy';
+      allow create, update: if isAdmin()
+        && configId == 'access_policy'
+        && isValidAccessPolicy(request.resource.data);
+      allow list, delete: if false;
+    }
+
+    match /shared_forecasts/{forecastId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /preloaded_snapshots/{slug} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /search_telemetry/{searchId} {
+      allow get, list, delete: if isAdmin();
+      allow create, update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

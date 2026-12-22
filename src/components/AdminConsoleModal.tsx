@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
 import {
   Activity,
   Check,
@@ -34,14 +33,23 @@ import {
   formatShortDateLabel,
   getStrings,
 } from '../i18n/translations';
+import { signOut } from 'firebase/auth';
+import { collection, getCountFromServer } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  getStandaloneBrowserUrl,
+  handleFirestoreError,
+  isEmbeddedPreview,
+  OperationType,
+  signInWithGooglePopup,
+} from '../firebase';
 import {
   clearCustomCitySearches,
   DEFAULT_PUBLIC_POLICY,
   getCustomCitySearches,
   getLiveApiUsageStats,
   resetLiveApiUsage,
-  setAdminSession,
-  verifyAdminCredentials,
 } from '../services/accessControl';
 import type {
   CustomCitySearchRecord,
@@ -57,6 +65,7 @@ import {
 export interface AdminConsoleModalProps {
   open: boolean;
   isAdmin: boolean;
+  currentUserEmail?: string | null;
   locale: Locale;
   location: LocationPoint;
   bundle: FullForecastBundle | null;
@@ -142,40 +151,63 @@ function formatCompactTimestamp(ms: number): string {
 
 interface AdminLoginGateProps {
   locale: Locale;
+  currentUserEmail?: string | null;
   onClose: () => void;
   onLoginSuccess: () => void;
 }
 
-function AdminLoginGate({ locale, onClose, onLoginSuccess }: AdminLoginGateProps) {
+function AdminLoginGate({
+  locale,
+  currentUserEmail,
+  onClose,
+  onLoginSuccess,
+}: AdminLoginGateProps) {
   const t = getStrings(locale);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
-  const [invalidError, setInvalidError] = useState(false);
-  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [showOpenInBrowser, setShowOpenInBrowser] = useState<boolean>(isEmbeddedPreview);
 
-  useEffect(() => {
-    usernameInputRef.current?.focus();
-  }, []);
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleGoogleSignIn = async () => {
     if (verifying) return;
     setVerifying(true);
-    setInvalidError(false);
-
-    const ok = await verifyAdminCredentials(username, password);
-    setVerifying(false);
-
-    if (ok) {
-      setAdminSession(true);
-      setPassword('');
-      onLoginSuccess();
-    } else {
-      setInvalidError(true);
-      setPassword('');
+    setAuthError(null);
+    try {
+      const user = await signInWithGooglePopup();
+      if (user) {
+        onLoginSuccess();
+      }
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setShowOpenInBrowser(true);
+      }
+      setAuthError(
+        err instanceof Error ? err.message : t.admin.invalidCredentials,
+      );
+    } finally {
+      setVerifying(false);
     }
   };
+
+  const handleSignOutNonOwner = async () => {
+    setVerifying(true);
+    try {
+      await signOut(auth);
+      setAuthError(null);
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const standaloneUrl = getStandaloneBrowserUrl();
 
   return (
     <div
@@ -208,65 +240,56 @@ function AdminLoginGate({ locale, onClose, onLoginSuccess }: AdminLoginGateProps
         </button>
       </div>
 
-      <form className="admin-login-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="admin-field">
-          <label htmlFor="admin-username-input" className="settings-field-label">
-            {t.admin.usernameLabel}
-          </label>
-          <input
-            ref={usernameInputRef}
-            id="admin-username-input"
-            type="text"
-            className="settings-input"
-            value={username}
-            onChange={(e) => {
-              setUsername(e.target.value);
-              if (invalidError) setInvalidError(false);
-            }}
-            placeholder={t.admin.usernamePlaceholder}
-            autoComplete="username"
-            spellCheck={false}
-            required
-          />
-        </div>
+      <div className="admin-login-form">
+        {currentUserEmail ? (
+          <>
+            <div id="admin-login-error" className="admin-inline-error" role="alert">
+              {t.admin.invalidCredentials} ({currentUserEmail})
+            </div>
+            <button
+              id="admin-switch-account-btn"
+              type="button"
+              className="obs-btn obs-btn--ghost admin-submit-btn"
+              disabled={verifying}
+              onClick={() => void handleSignOutNonOwner()}
+            >
+              <LogOut size={14} />
+              <span>{t.admin.signOutBtn}</span>
+            </button>
+          </>
+        ) : (
+          <button
+            id="admin-login-submit"
+            type="button"
+            className="obs-btn obs-btn--primary admin-submit-btn"
+            disabled={verifying}
+            onClick={() => void handleGoogleSignIn()}
+          >
+            {verifying ? <Loader2 size={14} className="obs-spin" /> : <ShieldCheck size={14} />}
+            <span>{verifying ? t.admin.verifyingBtn : t.admin.signInBtn}</span>
+          </button>
+        )}
 
-        <div className="admin-field">
-          <label htmlFor="admin-password-input" className="settings-field-label">
-            {t.admin.passwordLabel}
-          </label>
-          <input
-            id="admin-password-input"
-            type="password"
-            className="settings-input"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (invalidError) setInvalidError(false);
-            }}
-            placeholder={t.admin.passwordPlaceholder}
-            autoComplete="current-password"
-            required
-          />
-        </div>
-
-        {invalidError ? (
-          <div id="admin-login-error" className="admin-inline-error" role="alert">
-            {t.admin.invalidCredentials}
+        {authError ? (
+          <div id="admin-auth-error" className="admin-inline-error" role="alert">
+            {authError}
           </div>
         ) : null}
 
-        <button
-          id="admin-login-submit"
-          type="submit"
-          className="obs-btn obs-btn--primary admin-submit-btn"
-          disabled={verifying || !username.trim() || !password}
-        >
-          {verifying ? <Loader2 size={14} className="obs-spin" /> : <ShieldCheck size={14} />}
-          <span>{verifying ? t.admin.verifyingBtn : t.admin.signInBtn}</span>
-        </button>
+        {showOpenInBrowser && standaloneUrl ? (
+          <a
+            href={standaloneUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="admin-inline-link"
+          >
+            <span>Open in Browser to Sign In</span>
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        ) : null}
 
         <p className="admin-owner-note">{t.admin.ownerOnlyNotice}</p>
-      </form>
+      </div>
     </div>
   );
 }
@@ -325,14 +348,50 @@ function AdminRootConsole({
   const [customClearNotice, setCustomClearNotice] = useState(false);
 
   // Tab 2 draft policy & rolling usage stats
-  const [draftPolicy, setDraftPolicy] = useState<PublicAccessPolicy>(policy);
+  const [draftOverride, setDraftOverride] = useState<PublicAccessPolicy | null>(null);
+  const draftPolicy = draftOverride ?? policy;
+  const setDraftPolicy = (
+    updater: (prev: PublicAccessPolicy) => PublicAccessPolicy,
+  ) => setDraftOverride((prev) => updater(prev ?? policy));
   const [usageStats, setUsageStats] = useState<LiveApiUsageStats>(() => getLiveApiUsageStats());
   const [policySavedNotice, setPolicySavedNotice] = useState(false);
   const [usageResetNotice, setUsageResetNotice] = useState(false);
+  const [cacheCounts, setCacheCounts] = useState<{ shared: number; snapshots: number } | null>(null);
 
   // Tab 3 Windy API key draft
   const [draftWindyKey, setDraftWindyKey] = useState<string>(windyApiKey);
   const [keySavedNotice, setKeySavedNotice] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (activeTab === 'diagnostics') {
+      void (async () => {
+        const readCount = async (name: string): Promise<number> => {
+          try {
+            const snap = await getCountFromServer(collection(db, name));
+            return snap.data().count;
+          } catch (err) {
+            try {
+              handleFirestoreError(err, OperationType.LIST, name);
+            } catch {
+              // Error already logged in structured JSON format; avoid unhandled rejection.
+            }
+            return 0;
+          }
+        };
+        const [shared, snapshots] = await Promise.all([
+          readCount('shared_forecasts'),
+          readCount('preloaded_snapshots'),
+        ]);
+        if (active) {
+          setCacheCounts({ shared, snapshots });
+        }
+      })();
+    }
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
 
   useEffect(() => {
     closeBtnRef.current?.focus();
@@ -388,7 +447,7 @@ function AdminRootConsole({
       publicCooldownSec: Math.max(0, Math.min(3600, Math.round(draftPolicy.publicCooldownSec || 0))),
       publicHourlyQuota: Math.max(0, Math.min(500, Math.round(draftPolicy.publicHourlyQuota || 0))),
     };
-    setDraftPolicy(sanitized);
+    setDraftOverride(null);
     onUpdatePolicy(sanitized);
     setPolicySavedNotice(true);
     window.setTimeout(() => setPolicySavedNotice(false), 2000);
@@ -396,7 +455,7 @@ function AdminRootConsole({
 
   const handleResetPolicy = () => {
     const defaults = { ...DEFAULT_PUBLIC_POLICY };
-    setDraftPolicy(defaults);
+    setDraftOverride(null);
     onUpdatePolicy(defaults);
     setPolicySavedNotice(true);
     window.setTimeout(() => setPolicySavedNotice(false), 2000);
@@ -425,8 +484,7 @@ function AdminRootConsole({
   };
 
   const handleSignOut = () => {
-    setAdminSession(false);
-    onLogout();
+    void signOut(auth).finally(() => onLogout());
   };
 
   const handleInspectCustomCity = (record: CustomCitySearchRecord) => {
@@ -1008,6 +1066,14 @@ function AdminRootConsole({
                       <dt>{t.admin.diagTimezone}</dt>
                       <dd className="mono">{bundle.timezone}</dd>
                     </div>
+                    {cacheCounts ? (
+                      <div>
+                        <dt>{locale === 'zh' ? '共享缓存 / 站点快照' : 'Shared Cache / Snapshots'}</dt>
+                        <dd className="mono">
+                          {cacheCounts.shared} / {cacheCounts.snapshots}
+                        </dd>
+                      </div>
+                    ) : null}
                   </dl>
 
                   <div className="obs-table-wrap">
@@ -1100,6 +1166,7 @@ function AdminRootConsole({
 export function AdminConsoleModal({
   open,
   isAdmin,
+  currentUserEmail,
   locale,
   location,
   bundle,
@@ -1168,6 +1235,7 @@ export function AdminConsoleModal({
       ) : (
         <AdminLoginGate
           locale={locale}
+          currentUserEmail={currentUserEmail}
           onClose={onClose}
           onLoginSuccess={onLoginSuccess}
         />

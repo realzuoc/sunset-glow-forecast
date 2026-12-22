@@ -2800,3 +2800,13 @@
     font-size: 0.7rem;
   }
 }
+
+.obs-locate-btn--saved {
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+}
+
+.obs-preset-btn--saved {
+  border-color: hsla(35, 92%, 62%, 0.4);
+  color: var(--accent-amber);
+}

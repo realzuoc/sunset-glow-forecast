@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, RefreshCw, ShieldAlert, Sunrise, Sunset } from 'lucide-react';
 import type {
   EventForecast,
@@ -32,14 +32,40 @@ import {
   checkPublicLiveAccess,
   clearCustomCitySearches,
   getCustomCitySearches,
-  isAdminSessionActive,
+  normalizePolicy,
   readPublicAccessPolicy,
   recordCustomCitySearch,
   recordLiveApiUsage,
   savePublicAccessPolicy,
-  setAdminSession,
 } from './services/accessControl';
 import type { CustomCitySearchRecord, RateLimitStatus } from './services/accessControl';
+import {
+  fetchPublishedAccessPolicy,
+  ServerPolicyBlockError,
+} from './services/sharedCacheClient';
+import { onAuthStateChanged } from 'firebase/auth';
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import type { Unsubscribe } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isOwnerAdminUser,
+  OperationType,
+  signInWithGooglePopup,
+} from './firebase';
 import {
   clearForecastCache,
   fetchFullForecast,
@@ -220,7 +246,11 @@ export default function App() {
   const [windyApiKey, setWindyApiKey] = useState<string>(readInitialWindyKey);
   const [location, setLocation] = useState<LocationPoint>(readInitialLocation);
 
-  const [isAdmin, setIsAdmin] = useState<boolean>(isAdminSessionActive);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const isAdmin = isOwnerAdminUser(authUser);
+  const [savedLocations, setSavedLocations] = useState<Array<LocationPoint & { savedDocId?: string }>>([]);
+  const [savingSpot, setSavingSpot] = useState<boolean>(false);
+  const savingSpotLockRef = useRef<boolean>(false);
   const [accessPolicy, setAccessPolicy] = useState<PublicAccessPolicy>(
     readPublicAccessPolicy,
   );
@@ -228,6 +258,140 @@ export default function App() {
   const [customSearches, setCustomSearches] = useState<CustomCitySearchRecord[]>(
     getCustomCitySearches,
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchPublishedAccessPolicy().then((remote) => {
+      if (!cancelled && remote) {
+        const normalized = normalizePolicy(remote);
+        savePublicAccessPolicy(normalized);
+        setAccessPolicy(normalized);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubs: Unsubscribe[] = [];
+    const cleanup = () => {
+      while (unsubs.length > 0) {
+        unsubs.pop()?.();
+      }
+    };
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      cleanup();
+      setAuthUser(user);
+      if (!user) {
+        setSavedLocations([]);
+        setCustomSearches(getCustomCitySearches());
+        return;
+      }
+
+      const savedQuery = query(
+        collection(db, 'saved_locations'),
+        where('ownerId', '==', user.uid),
+        limit(50),
+      );
+      unsubs.push(
+        onSnapshot(
+          savedQuery,
+          (snap) => {
+            const list: Array<LocationPoint & { savedDocId?: string }> = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return {
+                  savedDocId: d.id,
+                  name: String(data.name ?? ''),
+                  ...(typeof data.nameZh === 'string' && data.nameZh
+                    ? { nameZh: data.nameZh }
+                    : {}),
+                  ...(typeof data.country === 'string' && data.country
+                    ? { country: data.country }
+                    : {}),
+                  lat: Number(data.lat),
+                  lon: Number(data.lon),
+                };
+              })
+              .filter(
+                (loc) =>
+                  loc.name.length > 0 &&
+                  Number.isFinite(loc.lat) &&
+                  Number.isFinite(loc.lon),
+              );
+            setSavedLocations(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'saved_locations'),
+        ),
+      );
+
+      if (isOwnerAdminUser(user)) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'app_config', 'access_policy'),
+            (snap) => {
+              if (snap.exists()) {
+                const normalized = normalizePolicy(
+                  snap.data() as Partial<PublicAccessPolicy>,
+                );
+                savePublicAccessPolicy(normalized);
+                setAccessPolicy(normalized);
+              }
+            },
+            (err) =>
+              handleFirestoreError(err, OperationType.GET, 'app_config/access_policy'),
+          ),
+        );
+
+        const telemetryQuery = query(
+          collection(db, 'search_telemetry'),
+          orderBy('lastSearchedAtMs', 'desc'),
+          limit(20),
+        );
+        unsubs.push(
+          onSnapshot(
+            telemetryQuery,
+            (snap) => {
+              const rows: CustomCitySearchRecord[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: d.id,
+                  name: String(data.name ?? ''),
+                  ...(typeof data.nameZh === 'string' && data.nameZh
+                    ? { nameZh: data.nameZh }
+                    : {}),
+                  ...(typeof data.country === 'string' && data.country
+                    ? { country: data.country }
+                    : {}),
+                  lat: Number(data.lat),
+                  lon: Number(data.lon),
+                  count: Number(data.count ?? 1),
+                  lastSearchedAtMs: Number(data.lastSearchedAtMs ?? Date.now()),
+                  lastSource:
+                    data.lastSource === 'snapshot' ||
+                    data.lastSource === 'live' ||
+                    data.lastSource === 'live_lite' ||
+                    data.lastSource === 'cached_live' ||
+                    data.lastSource === 'regional_proxy'
+                      ? data.lastSource
+                      : 'live_lite',
+                };
+              });
+              setCustomSearches(rows);
+            },
+            (err) =>
+              handleFirestoreError(err, OperationType.LIST, 'search_telemetry'),
+          ),
+        );
+      }
+    });
+
+    return () => {
+      cleanup();
+      unsubAuth();
+    };
+  }, []);
 
   const [reloadState, setReloadState] = useState<ReloadState>({
     nonce: 0,
@@ -344,7 +508,9 @@ export default function App() {
         if (cancelled) return;
         if (result.source && result.source !== 'snapshot') {
           recordCustomCitySearch(location, result.source);
-          setCustomSearches(getCustomCitySearches());
+          if (!isAdmin) {
+            setCustomSearches(getCustomCitySearches());
+          }
         }
         setBundle(result);
         setErrorState(null);
@@ -357,14 +523,27 @@ export default function App() {
       } catch (err: unknown) {
         if (cancelled) return;
 
+        const blockStatus: RateLimitStatus | null =
+          err instanceof RateLimitBlockError
+            ? err.status
+            : err instanceof ServerPolicyBlockError
+              ? {
+                  allowed: false,
+                  reason: err.reason,
+                  retryAfterSec: err.retryAfterSec,
+                  usedLastHour: err.usedLastHour,
+                  hourlyLimit: err.hourlyLimit,
+                }
+              : null;
+
         // If the user explicitly clicked "Compare with ECMWF/GFS" on an already-loaded live
         // forecast and hit the cooldown/quota, keep their live forecast intact and show the notice.
         if (
-          err instanceof RateLimitBlockError &&
+          blockStatus &&
           reloadState.requestFullModels &&
           !reloadState.forceLive
         ) {
-          setRateLimitBlock({ key: reqKey, status: err.status });
+          setRateLimitBlock({ key: reqKey, status: blockStatus });
           setErrorState(null);
           setSettledKey(reqKey);
           return;
@@ -381,7 +560,9 @@ export default function App() {
 
         if (proxyBundle) {
           recordCustomCitySearch(location, 'regional_proxy');
-          setCustomSearches(getCustomCitySearches());
+          if (!isAdmin) {
+            setCustomSearches(getCustomCitySearches());
+          }
           setBundle(proxyBundle);
           setSelectedEventId((prevId) => {
             const matching = proxyBundle.events.find((ev) => ev.id === prevId);
@@ -390,8 +571,8 @@ export default function App() {
 
           // If the user explicitly clicked "Fetch Exact Live Data" / "Compare Model" while
           // rate-limited, surface the non-blocking cooldown notice above the working proxy view.
-          if (err instanceof RateLimitBlockError && reloadState.explicitLiveAttempt) {
-            setRateLimitBlock({ key: reqKey, status: err.status });
+          if (blockStatus && reloadState.explicitLiveAttempt) {
+            setRateLimitBlock({ key: reqKey, status: blockStatus });
             setErrorState(null);
           } else {
             setRateLimitBlock(null);
@@ -403,8 +584,8 @@ export default function App() {
 
         // Tier 4b: >120 km away and blocked or offline — show rate-limit/error notice alongside
         // exact Astronomical sunrise/sunset timings and live Windy Clouds map.
-        if (err instanceof RateLimitBlockError) {
-          setRateLimitBlock({ key: reqKey, status: err.status });
+        if (blockStatus) {
+          setRateLimitBlock({ key: reqKey, status: blockStatus });
           setErrorState(null);
           setSettledKey(reqKey);
           return;
@@ -609,20 +790,132 @@ export default function App() {
   }, []);
 
   const handleUpdatePolicy = useCallback((nextPolicy: PublicAccessPolicy) => {
-    savePublicAccessPolicy(nextPolicy);
-    setAccessPolicy(nextPolicy);
+    const normalized = normalizePolicy(nextPolicy);
+    savePublicAccessPolicy(normalized);
+    setAccessPolicy(normalized);
+    const user = auth.currentUser;
+    if (isOwnerAdminUser(user) && user) {
+      void setDoc(doc(db, 'app_config', 'access_policy'), {
+        ...normalized,
+        updatedBy: user.email ?? user.uid,
+        updatedAt: Date.now(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.WRITE, 'app_config/access_policy'),
+      );
+    }
   }, []);
 
   const handleAdminLoginSuccess = useCallback(() => {
-    setAdminSession(true);
-    setIsAdmin(true);
+    // onAuthStateChanged updates authUser and derives isAdmin automatically.
   }, []);
 
   const handleAdminLogout = useCallback(() => {
-    setAdminSession(false);
-    setIsAdmin(false);
     setAdminOpen(false);
   }, []);
+
+  const isCurrentSaved = useMemo(
+    () =>
+      savedLocations.some(
+        (s) =>
+          Math.abs(s.lat - displayLocation.lat) < 0.01 &&
+          Math.abs(s.lon - displayLocation.lon) < 0.01,
+      ),
+    [savedLocations, displayLocation.lat, displayLocation.lon],
+  );
+
+  const handleToggleSaveLocation = useCallback(async (loc: LocationPoint) => {
+    if (savingSpotLockRef.current) return;
+    savingSpotLockRef.current = true;
+    setSavingSpot(true);
+    try {
+      let user = auth.currentUser;
+      if (!user) {
+        try {
+          user = await signInWithGooglePopup();
+        } catch {
+          return;
+        }
+        if (!user) return;
+      }
+      const matched = savedLocations.find(
+        (s) =>
+          Math.abs(s.lat - loc.lat) < 0.01 && Math.abs(s.lon - loc.lon) < 0.01,
+      );
+      if (matched?.savedDocId) {
+        try {
+          await deleteDoc(doc(db, 'saved_locations', matched.savedDocId));
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.DELETE,
+            `saved_locations/${matched.savedDocId}`,
+          );
+        }
+      } else {
+        const fmtCoord2 = (n: number) => {
+          const v = Math.round(n * 100) / 100;
+          return (Object.is(v, -0) ? 0 : v).toFixed(2);
+        };
+        const docId = `${user.uid}_${fmtCoord2(loc.lat)}_${fmtCoord2(loc.lon)}`;
+        const targetRef = doc(db, 'saved_locations', docId);
+        let existingExists = false;
+        try {
+          const existingSnap = await getDoc(targetRef);
+          existingExists = existingSnap.exists();
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.GET,
+            `saved_locations/${docId}`,
+          );
+          return;
+        }
+        if (existingExists) {
+          try {
+            await deleteDoc(targetRef);
+          } catch (err) {
+            handleFirestoreError(
+              err,
+              OperationType.DELETE,
+              `saved_locations/${docId}`,
+            );
+          }
+          return;
+        }
+        const trimmedName = loc.name?.trim() ?? '';
+        const cleanName = (
+          trimmedName || `${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)}`
+        ).slice(0, 120);
+        const payload: Record<string, unknown> = {
+          ownerId: user.uid,
+          name: cleanName,
+          lat: loc.lat,
+          lon: loc.lon,
+          createdAt: Date.now(),
+        };
+        const trimmedZh = loc.nameZh?.trim() ?? '';
+        if (trimmedZh) {
+          payload.nameZh = trimmedZh.slice(0, 120);
+        }
+        const trimmedCountry = loc.country?.trim() ?? '';
+        if (trimmedCountry) {
+          payload.country = trimmedCountry.slice(0, 80);
+        }
+        try {
+          await setDoc(targetRef, payload);
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.WRITE,
+            `saved_locations/${docId}`,
+          );
+        }
+      }
+    } finally {
+      savingSpotLockRef.current = false;
+      setSavingSpot(false);
+    }
+  }, [savedLocations]);
 
   const handleForceLiveRefresh = useCallback(() => {
     setReloadState((prev) => ({
@@ -685,8 +978,24 @@ export default function App() {
 
   const handleClearCustomSearches = useCallback(() => {
     clearCustomCitySearches();
+    const toDelete = customSearches.filter(
+      (r) => typeof r.id === 'string' && /^[a-zA-Z0-9._,-]{1,120}$/.test(r.id),
+    );
     setCustomSearches([]);
-  }, []);
+    if (isOwnerAdminUser(auth.currentUser) && toDelete.length > 0) {
+      void Promise.all(
+        toDelete.map((r) =>
+          deleteDoc(doc(db, 'search_telemetry', r.id!)).catch((err) =>
+            handleFirestoreError(
+              err,
+              OperationType.DELETE,
+              `search_telemetry/${r.id}`,
+            ),
+          ),
+        ),
+      );
+    }
+  }, [customSearches]);
 
   const handleTogglePlay = useCallback(() => {
     setIsPlaying((prev) => !prev);
@@ -738,11 +1047,15 @@ export default function App() {
         locale={locale}
         loading={loading}
         presets={PRESET_LOCATIONS}
+        savedLocations={savedLocations}
+        isCurrentSaved={isCurrentSaved}
+        savingSpot={savingSpot}
         isAdmin={isAdmin}
         forecastSource={activeBundle?.source}
         proxyReference={activeBundle?.proxyReference}
         snapshotSlotLabel={snapshotSlotLabel}
         onSelectLocation={handleSelectLocation}
+        onToggleSaveLocation={(loc) => void handleToggleSaveLocation(loc)}
         onChangeModel={handleChangeModel}
         onChangeLocale={setLocale}
         onOpenMethodology={() => setMethodologyOpen(true)}
@@ -1048,6 +1361,7 @@ export default function App() {
       <AdminConsoleModal
         open={adminOpen}
         isAdmin={isAdmin}
+        currentUserEmail={authUser?.email ?? null}
         locale={locale}
         location={displayLocation}
         bundle={activeBundle}

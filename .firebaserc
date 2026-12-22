@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "even-reality-ftpdm",
+    "production": "even-reality-ftpdm"
+  }
+}

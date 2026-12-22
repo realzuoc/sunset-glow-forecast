@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import {
   BookOpen,
+  Bookmark,
   Compass,
   Database,
   Loader2,
@@ -31,11 +32,15 @@ export interface HeaderBarProps {
   locale: Locale;
   loading: boolean;
   presets: LocationPoint[];
+  savedLocations?: LocationPoint[];
+  isCurrentSaved?: boolean;
+  savingSpot?: boolean;
   isAdmin: boolean;
   forecastSource?: ForecastSource;
   snapshotSlotLabel?: string;
   proxyReference?: ProxyReferenceInfo;
   onSelectLocation: (loc: LocationPoint) => void;
+  onToggleSaveLocation?: (loc: LocationPoint) => void;
   onChangeModel: (model: WeatherModel) => void;
   onChangeLocale: (locale: Locale) => void;
   onOpenMethodology: () => void;
@@ -91,11 +96,15 @@ export function HeaderBar({
   locale,
   loading,
   presets,
+  savedLocations = [],
+  isCurrentSaved = false,
+  savingSpot = false,
   isAdmin,
   forecastSource,
   snapshotSlotLabel,
   proxyReference,
   onSelectLocation,
+  onToggleSaveLocation,
   onChangeModel,
   onChangeLocale,
   onOpenMethodology,
@@ -496,6 +505,38 @@ export function HeaderBar({
               </span>
             </button>
 
+            {onToggleSaveLocation ? (
+              <button
+                id="save-spot-btn"
+                type="button"
+                className={`obs-locate-btn${isCurrentSaved ? ' obs-locate-btn--saved' : ''}`}
+                onClick={() => onToggleSaveLocation(location)}
+                disabled={savingSpot}
+                title={
+                  isCurrentSaved
+                    ? locale === 'zh' ? '取消收藏' : 'Remove saved spot'
+                    : locale === 'zh' ? '收藏机位' : 'Save spot'
+                }
+                aria-label={
+                  isCurrentSaved
+                    ? locale === 'zh' ? '取消收藏' : 'Remove saved spot'
+                    : locale === 'zh' ? '收藏机位' : 'Save spot'
+                }
+                aria-pressed={isCurrentSaved}
+              >
+                {savingSpot ? (
+                  <Loader2 size={14} className="obs-spin" />
+                ) : (
+                  <Bookmark size={14} fill={isCurrentSaved ? 'currentColor' : 'none'} />
+                )}
+                <span className="obs-locate-label">
+                  {isCurrentSaved
+                    ? locale === 'zh' ? '已收藏' : 'Saved'
+                    : locale === 'zh' ? '收藏机位' : 'Save Spot'}
+                </span>
+              </button>
+            ) : null}
+
             {locateMessage ? (
               <div className="obs-locate-feedback" role="status">
                 {locateMessage}
@@ -585,6 +626,28 @@ export function HeaderBar({
             <div className="obs-presets-row">
               {presets.length > 0 ? (
                 <div className="obs-presets-bar">
+                  {savedLocations.length > 0 ? (
+                    <>
+                      <span className="obs-presets-label">
+                        {locale === 'zh' ? '已收藏' : 'Saved'}
+                      </span>
+                      {savedLocations.map((spot, idx) => {
+                        const active = isSamePreset(spot, location);
+                        return (
+                          <button
+                            key={`saved-${spot.lat.toFixed(2)}-${spot.lon.toFixed(2)}-${idx}`}
+                            id={`saved-spot-btn-${idx}`}
+                            type="button"
+                            className={`obs-preset-btn obs-preset-btn--saved${active ? ' obs-preset-btn--active' : ''}`}
+                            aria-pressed={active}
+                            onClick={() => onSelectLocation(spot)}
+                          >
+                            {formatLocationDisplayName(spot, locale)}
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : null}
                   <span className="obs-presets-label">{t.header.presetsLabel}</span>
                   {presets.map((preset, idx) => {
                     const active = isSamePreset(preset, location);
